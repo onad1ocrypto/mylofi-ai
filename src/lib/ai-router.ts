@@ -134,7 +134,7 @@ export function resolveProviders(byok?: ByokOverrides): ProviderRuntime[] {
             byok?.groqModel ||
             process.env.GROQ_MODEL ||
             discoveredGroqModel ||
-            "llama-3.1-8b-instant"
+            "openai/gpt-oss-120b"
           ).trim(),
           isUserSupplied: Boolean(byok?.groqApiKey?.trim()),
         };
@@ -247,7 +247,7 @@ async function callGemini(
     )}:generateContent?key=${encodeURIComponent(provider.apiKey)}`;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 16000);
+    const timer = setTimeout(() => controller.abort(), 8500);
     try {
       const generationConfig: Record<string, unknown> = {
         temperature: 0.72,
@@ -380,12 +380,29 @@ async function callOpenAiCompatible(
     }
   };
 
+  const runWithJsonFallback = async () => {
+    try {
+      return await runReq({
+        useJsonMode: true,
+        useCompletionTokens: false,
+        includeTemp: true,
+      });
+    } catch (err) {
+      if (err instanceof ProviderHttpError && (err.status === 400 || err.status === 422)) {
+        const msg = err.message.toLowerCase();
+        return await runReq({
+          useJsonMode: false,
+          useCompletionTokens:
+            msg.includes("max_completion_tokens") || msg.includes("unsupported_parameter"),
+          includeTemp: !msg.includes("temperature"),
+        });
+      }
+      throw err;
+    }
+  };
+
   try {
-    return await runReq({
-      useJsonMode: true,
-      useCompletionTokens: false,
-      includeTemp: true,
-    });
+    return await runWithJsonFallback();
   } catch (err) {
     // If Groq model ID rotated (HTTP 404), auto-discover an active chat model from /v1/models
     if (err instanceof ProviderHttpError && err.status === 404 && provider.id === "groq") {
@@ -393,23 +410,8 @@ async function callOpenAiCompatible(
       const activeId = await discoverActiveGroqModel(provider);
       if (activeId && activeId !== provider.model) {
         provider.model = activeId;
-        return await runReq({
-          useJsonMode: true,
-          useCompletionTokens: false,
-          includeTemp: true,
-        });
+        return await runWithJsonFallback();
       }
-    }
-    // Compatibility fallback for newer/custom models (e.g. openai/gpt-6-luna, reasoning proxies)
-    // that reject response_format, max_tokens, or temperature with HTTP 400/422
-    if (err instanceof ProviderHttpError && (err.status === 400 || err.status === 422)) {
-      const msg = err.message.toLowerCase();
-      return await runReq({
-        useJsonMode: false,
-        useCompletionTokens:
-          msg.includes("max_completion_tokens") || msg.includes("unsupported_parameter"),
-        includeTemp: !msg.includes("temperature"),
-      });
     }
     throw err;
   }
@@ -606,7 +608,7 @@ export async function testAllConfiguredProviders(
           p,
           'Reply ONLY with JSON: {"reply":"Stay frosty!"}',
           "Ping check. Respond concisely.",
-          64
+          256
         );
         const latencyMs = Date.now() - started;
         let sample = raw.trim().slice(0, 80);
