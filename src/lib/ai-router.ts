@@ -8,7 +8,7 @@ import type {
   StarterArchetypeId,
 } from "./types";
 
-interface ProviderRuntime {
+export interface ProviderRuntime {
   id: Exclude<AiProviderId, "local-fallback">;
   apiKey: string;
   baseUrl?: string;
@@ -23,7 +23,39 @@ const DEFAULT_ORDER: Exclude<AiProviderId, "local-fallback">[] = [
   "custom",
 ];
 
-function resolveProviders(byok?: ByokOverrides): ProviderRuntime[] {
+// In-memory cooldown circuit breaker for quota-exhausted (429 / 402) server providers
+const COOLDOWN_MS = 60_000;
+const providerCooldownUntil = new Map<string, { until: number; reason: string }>();
+
+function cooldownKey(p: ProviderRuntime): string {
+  return `${p.id}:${p.isUserSupplied ? "byok" : "server"}:${p.model}`;
+}
+
+function getActiveCooldown(p: ProviderRuntime): { remainingSec: number; reason: string } | null {
+  const rec = providerCooldownUntil.get(cooldownKey(p));
+  if (!rec) return null;
+  const rem = rec.until - Date.now();
+  if (rem <= 0) {
+    providerCooldownUntil.delete(cooldownKey(p));
+    return null;
+  }
+  return { remainingSec: Math.ceil(rem / 1000), reason: rec.reason };
+}
+
+function markCooldownIfExhausted(p: ProviderRuntime, statusCode: number, reason: string) {
+  if (statusCode === 429 || statusCode === 402 || statusCode === 503) {
+    providerCooldownUntil.set(cooldownKey(p), {
+      until: Date.now() + COOLDOWN_MS,
+      reason: `HTTP ${statusCode}: ${reason.slice(0, 90)}`,
+    });
+  }
+}
+
+export function clearProviderCooldowns() {
+  providerCooldownUntil.clear();
+}
+
+export function resolveProviders(byok?: ByokOverrides): ProviderRuntime[] {
   const rawOrder =
     byok?.providerOrder && byok.providerOrder.length > 0
       ? byok.providerOrder
@@ -96,17 +128,27 @@ export function getServerProviderSummary() {
           origin = p.baseUrl;
         }
       }
+      const cd = getActiveCooldown(p);
       return {
         id: p.id,
         model: p.model,
         configured: Boolean(p.apiKey),
         baseUrl: origin,
+        cooldownSec: cd?.remainingSec || 0,
       };
     }),
   };
 }
 
-function extractJsonObject(raw: string): string {
+class ProviderHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(`HTTP ${status}: ${message}`);
+    this.status = status;
+  }
+}
+
+export function extractJsonObject(raw: string): string {
   const cleaned = raw
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
@@ -121,6 +163,31 @@ function extractJsonObject(raw: string): string {
   return cleaned;
 }
 
+function extractOpenAiContent(json: Record<string, unknown>): string {
+  const choices = json.choices as
+    | Array<{
+        message?: {
+          content?: string | Array<{ type?: string; text?: string }>;
+        };
+      }>
+    | undefined;
+  const content = choices?.[0]?.message?.content;
+  if (typeof content === "string" && content.trim()) {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    const joined = content
+      .map((part) => (typeof part?.text === "string" ? part.text : ""))
+      .join("")
+      .trim();
+    if (joined) return joined;
+  }
+  if (typeof json.output_text === "string" && json.output_text.trim()) {
+    return json.output_text;
+  }
+  return "";
+}
+
 async function callGemini(
   provider: ProviderRuntime,
   systemPrompt: string,
@@ -131,37 +198,56 @@ async function callGemini(
     provider.model
   )}:generateContent?key=${encodeURIComponent(provider.apiKey)}`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 16000);
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          temperature: 0.72,
-          maxOutputTokens: maxTokens,
-          responseMimeType: "application/json",
-        },
-      }),
-    });
+  const runReq = async (useJsonMime: boolean) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16000);
+    try {
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.72,
+        maxOutputTokens: maxTokens,
+      };
+      if (useJsonMime) {
+        generationConfig.responseMimeType = "application/json";
+      }
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 140)}`);
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+          generationConfig,
+        }),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        throw new ProviderHttpError(res.status, errText.slice(0, 160));
+      }
+
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = json.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text || "")
+        .join("")
+        .trim();
+      if (!text) throw new Error("Empty Gemini candidate text");
+      return text;
+    } finally {
+      clearTimeout(timer);
     }
+  };
 
-    const json = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) throw new Error("Empty Gemini candidate text");
-    return text;
-  } finally {
-    clearTimeout(timer);
+  try {
+    return await runReq(true);
+  } catch (err) {
+    if (err instanceof ProviderHttpError && err.status === 400) {
+      // Retry without responseMimeType if a specific Gemini model rejects JSON MIME mode
+      return await runReq(false);
+    }
+    throw err;
   }
 }
 
@@ -172,46 +258,90 @@ async function callOpenAiCompatible(
   maxTokens: number
 ): Promise<string> {
   const base = (provider.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
-  const url = `${base}/chat/completions`;
+  const url = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 18000);
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${provider.apiKey}`,
-        "HTTP-Referer": "https://mylofi-ai.vercel.app",
-        "X-Title": "MyLofi AI — CLAY Hackathon III",
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
+  const runReq = async (opts: {
+    useJsonMode: boolean;
+    useCompletionTokens: boolean;
+    includeTemp: boolean;
+  }) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const payload: Record<string, unknown> = {
         model: provider.model,
-        temperature: 0.72,
-        max_tokens: maxTokens,
-        response_format: { type: "json_object" },
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
         ],
-      }),
-    });
+      };
+      if (opts.includeTemp) payload.temperature = 0.72;
+      if (opts.useCompletionTokens) {
+        payload.max_completion_tokens = maxTokens;
+      } else {
+        payload.max_tokens = maxTokens;
+      }
+      if (opts.useJsonMode) {
+        payload.response_format = { type: "json_object" };
+      }
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 140)}`);
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${provider.apiKey}`,
+          "HTTP-Referer": "https://mylofi-ai.vercel.app",
+          "X-Title": "MyLofi AI — CLAY Hackathon III",
+        },
+        signal: controller.signal,
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        throw new ProviderHttpError(res.status, errText.slice(0, 180));
+      }
+
+      const json = (await res.json()) as Record<string, unknown>;
+      const text = extractOpenAiContent(json);
+      if (!text) throw new Error(`Empty ${provider.id} response`);
+      return text;
+    } finally {
+      clearTimeout(timer);
     }
+  };
 
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const text = json.choices?.[0]?.message?.content;
-    if (!text) throw new Error(`Empty ${provider.id} response`);
-    return text;
-  } finally {
-    clearTimeout(timer);
+  try {
+    return await runReq({
+      useJsonMode: true,
+      useCompletionTokens: false,
+      includeTemp: true,
+    });
+  } catch (err) {
+    // Compatibility fallback for newer/custom models (e.g. openai/gpt-6-luna, reasoning proxies)
+    // that reject response_format, max_tokens, or temperature with HTTP 400/422
+    if (err instanceof ProviderHttpError && (err.status === 400 || err.status === 422)) {
+      const msg = err.message.toLowerCase();
+      return await runReq({
+        useJsonMode: false,
+        useCompletionTokens:
+          msg.includes("max_completion_tokens") || msg.includes("unsupported_parameter"),
+        includeTemp: !msg.includes("temperature"),
+      });
+    }
+    throw err;
   }
+}
+
+async function invokeProvider(
+  provider: ProviderRuntime,
+  systemPrompt: string,
+  userPrompt: string,
+  maxTokens: number
+): Promise<string> {
+  return provider.id === "gemini"
+    ? await callGemini(provider, systemPrompt, userPrompt, maxTokens)
+    : await callOpenAiCompatible(provider, systemPrompt, userPrompt, maxTokens);
 }
 
 export async function runAiJsonWithFailover<T>(options: {
@@ -220,12 +350,12 @@ export async function runAiJsonWithFailover<T>(options: {
   byok?: ByokOverrides;
   protectPaidServerKeys?: boolean;
   maxTokens?: number;
-  validate: (parsed: unknown) => T;
+  validate: (parsed: unknown, rawText: string) => T;
   fallback: () => T;
 }): Promise<{ data: T; meta: AiMeta }> {
   const providers = resolveProviders(options.byok);
   const attempts: AiAttemptLog[] = [];
-  const maxTokens = options.maxTokens ?? 260;
+  const maxTokens = options.maxTokens ?? 420;
 
   for (const provider of providers) {
     if (!provider.apiKey) {
@@ -255,21 +385,37 @@ export async function runAiJsonWithFailover<T>(options: {
       continue;
     }
 
+    // Skip temporarily exhausted provider (429/402 cooldown circuit breaker) for instant failover
+    const activeCd = getActiveCooldown(provider);
+    if (activeCd) {
+      attempts.push({
+        provider: provider.id,
+        model: provider.model,
+        status: "skipped",
+        latencyMs: 0,
+        reason: `Cooldown ${activeCd.remainingSec}s (${activeCd.reason})`,
+      });
+      continue;
+    }
+
     const started = Date.now();
     try {
-      const raw =
-        provider.id === "gemini"
-          ? await callGemini(provider, options.systemPrompt, options.userPrompt, maxTokens)
-          : await callOpenAiCompatible(
-              provider,
-              options.systemPrompt,
-              options.userPrompt,
-              maxTokens
-            );
+      const raw = await invokeProvider(
+        provider,
+        options.systemPrompt,
+        options.userPrompt,
+        maxTokens
+      );
 
-      const jsonText = extractJsonObject(raw);
-      const parsed = JSON.parse(jsonText) as unknown;
-      const validated = options.validate(parsed);
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(extractJsonObject(raw));
+      } catch {
+        // Let validate() recover cleanly from plain-text LLM replies without wasting a valid response!
+        parsed = { reply: raw.trim() };
+      }
+
+      const validated = options.validate(parsed, raw);
       const latencyMs = Date.now() - started;
 
       attempts.push({
@@ -290,12 +436,16 @@ export async function runAiJsonWithFailover<T>(options: {
       };
     } catch (err) {
       const latencyMs = Date.now() - started;
+      const errMsg = err instanceof Error ? err.message : "Unknown error";
+      if (err instanceof ProviderHttpError) {
+        markCooldownIfExhausted(provider, err.status, errMsg);
+      }
       attempts.push({
         provider: provider.id,
         model: provider.model,
         status: "failed",
         latencyMs,
-        reason: err instanceof Error ? err.message.slice(0, 140) : "Unknown error",
+        reason: errMsg.slice(0, 150),
       });
     }
   }
@@ -322,6 +472,105 @@ export async function runAiJsonWithFailover<T>(options: {
   };
 }
 
+export interface ProviderHealthCheck {
+  id: Exclude<AiProviderId, "local-fallback">;
+  model: string;
+  baseUrl: string;
+  configured: boolean;
+  source: "byok" | "server" | "none";
+  status: "ok" | "unconfigured" | "quota_exhausted" | "auth_error" | "failed";
+  latencyMs: number;
+  sampleReply?: string;
+  error?: string;
+}
+
+/**
+ * Live diagnostics: pings each configured provider individually with a tiny ~20-token test
+ * and clears stale cooldowns on success. Never leaks API keys.
+ */
+export async function testAllConfiguredProviders(
+  byok?: ByokOverrides
+): Promise<ProviderHealthCheck[]> {
+  clearProviderCooldowns();
+  const providers = resolveProviders(byok);
+
+  const checks = await Promise.all(
+    providers.map(async (p): Promise<ProviderHealthCheck> => {
+      const origin = p.baseUrl
+        ? (() => {
+            try {
+              return new URL(p.baseUrl).origin;
+            } catch {
+              return p.baseUrl;
+            }
+          })()
+        : "https://generativelanguage.googleapis.com";
+
+      if (!p.apiKey) {
+        return {
+          id: p.id,
+          model: p.model,
+          baseUrl: origin,
+          configured: false,
+          source: "none",
+          status: "unconfigured",
+          latencyMs: 0,
+        };
+      }
+
+      const started = Date.now();
+      try {
+        const raw = await invokeProvider(
+          p,
+          'Reply ONLY with JSON: {"reply":"Stay frosty!"}',
+          "Ping check. Respond concisely.",
+          64
+        );
+        const latencyMs = Date.now() - started;
+        let sample = raw.trim().slice(0, 80);
+        try {
+          const obj = JSON.parse(extractJsonObject(raw)) as { reply?: string };
+          if (obj.reply) sample = String(obj.reply).slice(0, 80);
+        } catch {
+          // keep trimmed text
+        }
+        return {
+          id: p.id,
+          model: p.model,
+          baseUrl: origin,
+          configured: true,
+          source: p.isUserSupplied ? "byok" : "server",
+          status: "ok",
+          latencyMs,
+          sampleReply: sample,
+        };
+      } catch (err) {
+        const latencyMs = Date.now() - started;
+        const msg = err instanceof Error ? err.message : "Unknown error";
+        const statusCode = err instanceof ProviderHttpError ? err.status : 0;
+        const status: ProviderHealthCheck["status"] =
+          statusCode === 429 || statusCode === 402
+            ? "quota_exhausted"
+            : statusCode === 401 || statusCode === 403
+              ? "auth_error"
+              : "failed";
+        return {
+          id: p.id,
+          model: p.model,
+          baseUrl: origin,
+          configured: true,
+          source: p.isUserSupplied ? "byok" : "server",
+          status,
+          latencyMs,
+          error: msg.slice(0, 140),
+        };
+      }
+    })
+  );
+
+  return checks;
+}
+
 export interface LofiChatCorePayload {
   reply: string;
   mood: LofiMood;
@@ -332,7 +581,6 @@ export interface LofiChatCorePayload {
 
 /**
  * General-topic intelligent fallback companion engine (supports Indonesian & English, any topic!)
- * Ensures MyLofi AI is always conversational, witty, and responsive even with zero API keys configured.
  */
 export function buildLocalLofiChatFallback(params: {
   message: string;

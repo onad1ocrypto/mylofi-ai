@@ -87,14 +87,17 @@ export async function POST(request: Request) {
 
     const recentHistory = (body.history || [])
       .slice(-6)
-      .map((m) => `${m.role === "user" ? "User" : companionName}: ${m.text.slice(0, 180)}`)
+      .map(
+        (m) =>
+          `${m.role === "user" ? "User" : companionName}: ${m.text.slice(0, 180)}`
+      )
       .join("\n");
 
     const systemPrompt = [
       `You are ${companionName}, a living 3D AI Yeti companion (${starter.name} — ${starter.subtitle}) inside MyLofi AI on Sui & Walrus.`,
       `Personality: warm, frost-cool, genuinely helpful, witty, and grounded. You can talk intelligently about ANY topic the user brings up (daily life, coding, science, business, music, crypto, Sui, advice, jokes) — never refuse general topics.`,
       `ALWAYS reply in the EXACT SAME LANGUAGE the user writes in (Indonesian if they write Indonesian, English if English).`,
-      `Keep replies concise (1 to 3 crisp sentences, <= 240 chars) so your 3D clay lip-sync and voice feel snappy and alive.`,
+      `Keep replies concise (1 to 3 crisp sentences, max ~260 chars) so your 3D clay lip-sync and voice feel snappy and alive.`,
       `Return ONLY valid JSON matching: {"reply": string, "mood": "CHILL"|"HYPED"|"FOCUSED"|"RADIANT", "suggestedAnimation": "idle"|"wave_goodbye_01"|"dance_01"|"jump", "iqResonanceDelta": integer 2..10, "diaryNote": short 1-sentence memory note}.`,
     ].join(" ");
 
@@ -111,11 +114,17 @@ export async function POST(request: Request) {
       userPrompt,
       byok: body.byok,
       protectPaidServerKeys: rate.quota.paidApiProtected,
-      maxTokens: 240,
-      validate: (parsed) => {
-        const obj = parsed as Record<string, unknown>;
-        const reply = String(obj.reply || "").trim();
-        if (!reply) throw new Error("Missing reply text");
+      maxTokens: 420,
+      validate: (parsed, rawText) => {
+        const obj = (parsed && typeof parsed === "object"
+          ? parsed
+          : {}) as Record<string, unknown>;
+        const replyCandidate = String(obj.reply || rawText || "")
+          .replace(/^```(?:json)?|```$/gi, "")
+          .trim();
+        if (!replyCandidate) throw new Error("Missing reply text");
+        const reply = replyCandidate.slice(0, 480);
+
         const mood = VALID_MOODS.includes(obj.mood as LofiMood)
           ? (obj.mood as LofiMood)
           : "CHILL";
