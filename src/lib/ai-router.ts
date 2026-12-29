@@ -80,7 +80,7 @@ export function resolveProviders(byok?: ByokOverrides): ProviderRuntime[] {
         return {
           id,
           apiKey: (byok?.geminiApiKey || process.env.GEMINI_API_KEY || "").trim(),
-          model: (byok?.geminiModel || process.env.GEMINI_MODEL || "gemini-2.5-flash").trim(),
+          model: (byok?.geminiModel || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim(),
           isUserSupplied: Boolean(byok?.geminiApiKey?.trim()),
         };
       case "groq":
@@ -194,11 +194,11 @@ async function callGemini(
   userPrompt: string,
   maxTokens: number
 ): Promise<string> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    provider.model
-  )}:generateContent?key=${encodeURIComponent(provider.apiKey)}`;
+  const runReq = async (modelId: string, useJsonMime: boolean) => {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      modelId
+    )}:generateContent?key=${encodeURIComponent(provider.apiKey)}`;
 
-  const runReq = async (useJsonMime: boolean) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 16000);
     try {
@@ -240,15 +240,37 @@ async function callGemini(
     }
   };
 
-  try {
-    return await runReq(true);
-  } catch (err) {
-    if (err instanceof ProviderHttpError && err.status === 400) {
-      // Retry without responseMimeType if a specific Gemini model rejects JSON MIME mode
-      return await runReq(false);
+  // If configured Gemini model returns 404 (deprecated for new keys), automatically probe active Free Tier Flash models
+  const candidateModels = Array.from(
+    new Set([
+      provider.model,
+      "gemini-3.5-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-3-flash-preview",
+      "gemini-2.5-flash-lite",
+    ])
+  );
+
+  let lastErr: unknown;
+  for (const modelId of candidateModels) {
+    try {
+      const out = await runReq(modelId, true);
+      provider.model = modelId;
+      return out;
+    } catch (err) {
+      if (err instanceof ProviderHttpError && err.status === 400) {
+        const out = await runReq(modelId, false);
+        provider.model = modelId;
+        return out;
+      }
+      if (err instanceof ProviderHttpError && err.status === 404) {
+        lastErr = err;
+        continue;
+      }
+      throw err;
     }
-    throw err;
   }
+  throw lastErr || new Error("No available Gemini model responded");
 }
 
 async function callOpenAiCompatible(
@@ -291,7 +313,7 @@ async function callOpenAiCompatible(
           "Content-Type": "application/json",
           Authorization: `Bearer ${provider.apiKey}`,
           "HTTP-Referer": "https://mylofi-ai.vercel.app",
-          "X-Title": "MyLofi AI — CLAY Hackathon III",
+          "X-Title": "MyLofi AI - CLAY Hackathon III",
         },
         signal: controller.signal,
         body: JSON.stringify(payload),
