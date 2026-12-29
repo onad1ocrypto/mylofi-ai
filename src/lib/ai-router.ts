@@ -55,6 +55,48 @@ export function clearProviderCooldowns() {
   providerCooldownUntil.clear();
 }
 
+// In-memory cache of auto-discovered live Groq model ID when default returns 404
+let discoveredGroqModel: string | null = null;
+
+async function discoverActiveGroqModel(provider: ProviderRuntime): Promise<string | null> {
+  if (discoveredGroqModel) return discoveredGroqModel;
+  const base = (provider.baseUrl || "https://api.groq.com/openai/v1").replace(/\/+$/, "");
+  const res = await fetch(`${base}/models`, {
+    headers: { Authorization: `Bearer ${provider.apiKey}` },
+  });
+  if (!res.ok) return null;
+  const json = (await res.json()) as { data?: Array<{ id?: string; active?: boolean }> };
+  const ids = (json.data || [])
+    .filter((m) => m.id && m.active !== false)
+    .map((m) => m.id as string)
+    .filter(
+      (id) =>
+        !/whisper|tts|guard|safeguard|embed|vision-only|orpheus|playai|allam/i.test(id)
+    );
+  const preferred = [
+    /llama-4-maverick/i,
+    /llama-4-scout/i,
+    /llama-3\.3-70b/i,
+    /gpt-oss-120b/i,
+    /gpt-oss-20b/i,
+    /qwen3-32b/i,
+    /llama-3\.1-8b-instant/i,
+    /llama/i,
+  ];
+  for (const re of preferred) {
+    const match = ids.find((id) => re.test(id));
+    if (match) {
+      discoveredGroqModel = match;
+      return match;
+    }
+  }
+  if (ids.length > 0) {
+    discoveredGroqModel = ids[0];
+    return ids[0];
+  }
+  return null;
+}
+
 export function resolveProviders(byok?: ByokOverrides): ProviderRuntime[] {
   const rawOrder =
     byok?.providerOrder && byok.providerOrder.length > 0
@@ -88,7 +130,12 @@ export function resolveProviders(byok?: ByokOverrides): ProviderRuntime[] {
           id,
           apiKey: (byok?.groqApiKey || process.env.GROQ_API_KEY || "").trim(),
           baseUrl: (process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1").trim(),
-          model: (byok?.groqModel || process.env.GROQ_MODEL || "llama-3.3-70b-versatile").trim(),
+          model: (
+            byok?.groqModel ||
+            process.env.GROQ_MODEL ||
+            discoveredGroqModel ||
+            "llama-3.1-8b-instant"
+          ).trim(),
           isUserSupplied: Boolean(byok?.groqApiKey?.trim()),
         };
       case "xai":
@@ -263,7 +310,7 @@ async function callGemini(
         provider.model = modelId;
         return out;
       }
-      if (err instanceof ProviderHttpError && err.status === 404) {
+      if (err instanceof ProviderHttpError && (err.status === 404 || err.status === 503)) {
         lastErr = err;
         continue;
       }
@@ -340,6 +387,19 @@ async function callOpenAiCompatible(
       includeTemp: true,
     });
   } catch (err) {
+    // If Groq model ID rotated (HTTP 404), auto-discover an active chat model from /v1/models
+    if (err instanceof ProviderHttpError && err.status === 404 && provider.id === "groq") {
+      discoveredGroqModel = null;
+      const activeId = await discoverActiveGroqModel(provider);
+      if (activeId && activeId !== provider.model) {
+        provider.model = activeId;
+        return await runReq({
+          useJsonMode: true,
+          useCompletionTokens: false,
+          includeTemp: true,
+        });
+      }
+    }
     // Compatibility fallback for newer/custom models (e.g. openai/gpt-6-luna, reasoning proxies)
     // that reject response_format, max_tokens, or temperature with HTTP 400/422
     if (err instanceof ProviderHttpError && (err.status === 400 || err.status === 422)) {
