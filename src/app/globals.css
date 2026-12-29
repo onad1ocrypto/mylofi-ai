@@ -1,0 +1,155 @@
+@import "tailwindcss";
+@import "@mysten/dapp-kit/dist/index.css";
+
+:root {
+  --chassis-bg: #080d17;
+  --panel-bg: #0e1626;
+  --panel-elevated: #142035;
+  --steel-border: #253856;
+  --ice-cyan: #4cc9f0;
+  --ice-frost: #eef6ff;
+  --cryo-orange: #f97316;
+  --lofi-burgundy: #8b2d4e;
+  --emerald-ok: #10b981;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--chassis-bg);
+  color: var(--ice-frost);
+  font-family: var(--font-body), system-ui, sans-serif;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+.font-display {
+  font-family: var(--font-display), system-ui, sans-serif;
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Tactile brushed-anodized arctic hardware chassis (anti-AI-slop) */
+.arctic-chassis {
+  background-color: #080d17;
+  background-image:
+    radial-gradient(circle at 18% 0%, rgba(76, 201, 240, 0.08), transparent 45%),
+    radial-gradient(circle at 86% 10%, rgba(249, 115, 22, 0.06), transparent 36%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.012) 0px,
+      rgba(255, 255, 255, 0.012) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+}
+
+.console-module {
+  background: linear-gradient(180deg, #131e33 0%, #0d1525 100%);
+  border: 1px solid #243754;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+    0 12px 30px rgba(2, 6, 14, 0.55);
+}
+
+.console-well {
+  background: #070c16;
+  border: 1px solid #1b2c46;
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.65);
+}
+
+/* Physical molded hardware keycap buttons */
+.keycap-btn {
+  transition: transform 80ms ease, box-shadow 80ms ease, background-color 120ms ease;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 3px 0 rgba(4, 8, 16, 0.9);
+}
+
+.keycap-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.keycap-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 1px 0 rgba(4, 8, 16, 0.9);
+}
+
+.keycap-orange {
+  background: linear-gradient(180deg, #fb923c 0%, #ea580c 100%);
+  color: #090e18;
+  border: 1px solid #fdba74;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 3px 0 #7c2d12;
+}
+
+.keycap-orange:active:not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 1px 0 #7c2d12;
+}
+
+.keycap-cyan {
+  background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+  color: #06101d;
+  border: 1px solid #7dd3fc;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 3px 0 #0c4a6e;
+}
+
+.keycap-cyan:active:not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 1px 0 #0c4a6e;
+}
+
+.keycap-burgundy {
+  background: linear-gradient(180deg, #9d355a 0%, #6d1f3c 100%);
+  color: #fdf2f8;
+  border: 1px solid #c0567d;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 3px 0 #3f0e21;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #080d17;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #243754;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #38bdf8;
+}
+
+/* Override dApp Kit ConnectButton to match our Arctic Console */
+button[data-dapp-kit] {
+  font-family: var(--font-mono), monospace !important;
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  border-radius: 6px !important;
+  padding: 8px 14px !important;
+  background: linear-gradient(180deg, #1b2b46 0%, #101b2e 100%) !important;
+  color: #eef6ff !important;
+  border: 1px solid #38bdf8 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 3px 0 #050a14 !important;
+}

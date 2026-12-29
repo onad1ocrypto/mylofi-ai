@@ -1,0 +1,6 @@
+[package]
+name = "mylofi"
+edition = "2024"
+
+[addresses]
+mylofi = "0x0"
