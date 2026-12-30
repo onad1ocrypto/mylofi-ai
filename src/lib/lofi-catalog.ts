@@ -33,7 +33,7 @@ export const STARTER_CATALOG: StarterDef[] = [
     baseStats: { stamina: 320, speed: 340, intelligence: 320 },
     lore: "Solid matte headphones locked in, burgundy hoodie warmed up, riding low-latency Sui beats all winter.",
     greeting:
-      "Yo! Headphones on, frost steady. Ready to chat about anything or crush today's Sui quests?",
+      "Yo! Headphones on, frost steady. Ask me anything about Sui, $LOFI, memecoins, or DeFi!",
   },
   {
     id: 1,
@@ -46,7 +46,7 @@ export const STARTER_CATALOG: StarterDef[] = [
     baseStats: { stamina: 420, speed: 290, intelligence: 270 },
     lore: "Satin-orange insulated puffer, knit glacier beanie, built to endure blizzards and keep long daily streaks alive.",
     greeting:
-      "Basecamp online! My puffer's zipped and stamina's maxed. What adventure or topic are we tackling today?",
+      "Basecamp online! Ready to explore Sui Network, memecoins, DeFi, and crush today's quests?",
   },
   {
     id: 2,
@@ -59,7 +59,7 @@ export const STARTER_CATALOG: StarterDef[] = [
     baseStats: { stamina: 280, speed: 280, intelligence: 420 },
     lore: "Clad in navy and Champagne Gold arctic armor, archiving memories across Walrus nodes with calm wisdom.",
     greeting:
-      "Greetings, builder. Ask me anything—code, life, crypto, or wild ideas—and let's archive our wisdom on Walrus.",
+      "Greetings, Flurry builder. Ask me about Sui Move, $LOFI, Sui memecoins, DeFi, or Walrus storage.",
   },
 ];
 

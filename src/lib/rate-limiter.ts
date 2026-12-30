@@ -1,3 +1,4 @@
+import { isAdminWallet } from "./sui-config";
 import type { ChatQuotaInfo } from "./types";
 
 interface BucketState {
@@ -6,30 +7,38 @@ interface BucketState {
   lastMessageAt: number;
 }
 
-const buckets = new Map<string, BucketState>();
+const chatBuckets = new Map<string, BucketState>();
+const walrusBuckets = new Map<string, BucketState>();
 
-const GUEST_DAILY_LIMIT = Number(process.env.CHAT_GUEST_DAILY_LIMIT || 6);
-const WALLET_DAILY_LIMIT = Number(process.env.CHAT_WALLET_DAILY_LIMIT || 25);
-const BYOK_DAILY_LIMIT = Number(process.env.CHAT_BYOK_DAILY_LIMIT || 100);
+export const WALLET_DAILY_LIMIT = Number(
+  process.env.CHAT_WALLET_DAILY_LIMIT || 60
+);
+const BYOK_DAILY_LIMIT = Number(process.env.CHAT_BYOK_DAILY_LIMIT || 120);
+export const WALRUS_DAILY_LIMIT = Number(process.env.WALRUS_DAILY_LIMIT || 10);
 
-const GUEST_COOLDOWN_MS = Number(process.env.CHAT_GUEST_COOLDOWN_MS || 4000);
 const WALLET_COOLDOWN_MS = Number(process.env.CHAT_WALLET_COOLDOWN_MS || 3000);
 const BYOK_COOLDOWN_MS = Number(process.env.CHAT_BYOK_COOLDOWN_MS || 1500);
+const ADMIN_COOLDOWN_MS = 1000;
+const WALRUS_COOLDOWN_MS = 5000;
 
 function utcDayKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
 export function isPaidApiProtected(): boolean {
-  return (process.env.PROTECT_PAID_API ?? "true").toLowerCase() !== "false";
+  // Paid server failover keys (Vikey #1/#2, PowerTokens) are allowed for verified NFT holders & owner
+  return (process.env.PROTECT_PAID_API ?? "false").toLowerCase() === "true";
 }
 
 export function resolveClientKey(
   request: Request,
   walletAddress?: string
-): { key: string; tier: "guest" | "wallet" } {
+): { key: string; tier: "guest" | "wallet" | "admin" } {
   const cleanWallet = walletAddress?.trim().toLowerCase();
   if (cleanWallet && cleanWallet.startsWith("0x") && cleanWallet.length >= 16) {
+    if (isAdminWallet(cleanWallet)) {
+      return { key: `admin:${cleanWallet}`, tier: "admin" };
+    }
     return { key: `wallet:${cleanWallet}`, tier: "wallet" };
   }
   const xff = request.headers.get("x-forwarded-for") || "";
@@ -44,31 +53,40 @@ export function checkAndConsumeChatQuota(params: {
   request: Request;
   walletAddress?: string;
   hasByokKey: boolean;
-}): { allowed: boolean; error?: string; retryAfterSec?: number; quota: ChatQuotaInfo } {
+}): {
+  allowed: boolean;
+  error?: string;
+  retryAfterSec?: number;
+  quota: ChatQuotaInfo;
+} {
   const resolved = resolveClientKey(params.request, params.walletAddress);
-  const tier: ChatQuotaInfo["tier"] = params.hasByokKey ? "byok" : resolved.tier;
-  const dailyLimit =
-    tier === "byok"
+  const isAdmin = resolved.tier === "admin";
+  const tier: ChatQuotaInfo["tier"] = isAdmin
+    ? "admin"
+    : params.hasByokKey
+      ? "byok"
+      : resolved.tier;
+
+  const dailyLimit = isAdmin
+    ? 999999
+    : tier === "byok"
       ? BYOK_DAILY_LIMIT
-      : tier === "wallet"
-        ? WALLET_DAILY_LIMIT
-        : GUEST_DAILY_LIMIT;
-  const cooldownMs =
-    tier === "byok"
+      : WALLET_DAILY_LIMIT;
+  const cooldownMs = isAdmin
+    ? ADMIN_COOLDOWN_MS
+    : tier === "byok"
       ? BYOK_COOLDOWN_MS
-      : tier === "wallet"
-        ? WALLET_COOLDOWN_MS
-        : GUEST_COOLDOWN_MS;
+      : WALLET_COOLDOWN_MS;
 
   const today = utcDayKey();
   const now = Date.now();
-  const existing = buckets.get(resolved.key);
+  const existing = chatBuckets.get(resolved.key);
   const bucket: BucketState =
     existing && existing.dayKey === today
       ? existing
       : { dayKey: today, count: 0, lastMessageAt: 0 };
 
-  const paidApiProtected = isPaidApiProtected() && tier === "guest";
+  const paidApiProtected = false;
 
   // Check burst cooldown first
   const elapsed = now - bucket.lastMessageAt;
@@ -77,26 +95,24 @@ export function checkAndConsumeChatQuota(params: {
     return {
       allowed: false,
       retryAfterSec,
-      error: `Hold up! Lofi is catching a frosty breath — wait ${retryAfterSec}s before sending the next message.`,
+      error: `Hold up! Frosty is catching a breath — wait ${retryAfterSec}s before sending the next message.`,
       quota: {
         tier,
         usedToday: bucket.count,
         dailyLimit,
-        remaining: Math.max(0, dailyLimit - bucket.count),
+        remaining: isAdmin ? 999999 : Math.max(0, dailyLimit - bucket.count),
         cooldownSec: Math.ceil(cooldownMs / 1000),
         paidApiProtected,
+        unlimited: isAdmin,
       },
     };
   }
 
-  // Check daily cap
-  if (bucket.count >= dailyLimit) {
+  // Check daily cap (Owner wallet is unlimited)
+  if (!isAdmin && bucket.count >= dailyLimit) {
     return {
       allowed: false,
-      error:
-        tier === "guest"
-          ? `Guest chat limit reached (${dailyLimit}/day). Connect a Sui Wallet for ${WALLET_DAILY_LIMIT}/day, or add your own API key in AI Settings!`
-          : `Daily chat limit reached (${dailyLimit}/day). Resets at 00:00 UTC, or add a BYOK key in AI Settings.`,
+      error: `Daily chat limit reached (${dailyLimit}/day). Quota resets automatically at 00:00 UTC.`,
       quota: {
         tier,
         usedToday: bucket.count,
@@ -104,18 +120,18 @@ export function checkAndConsumeChatQuota(params: {
         remaining: 0,
         cooldownSec: Math.ceil(cooldownMs / 1000),
         paidApiProtected,
+        unlimited: false,
       },
     };
   }
 
   bucket.count += 1;
   bucket.lastMessageAt = now;
-  buckets.set(resolved.key, bucket);
+  chatBuckets.set(resolved.key, bucket);
 
-  // Prevent unbounded memory growth across days
-  if (buckets.size > 2000) {
-    for (const [k, v] of buckets.entries()) {
-      if (v.dayKey !== today) buckets.delete(k);
+  if (chatBuckets.size > 2000) {
+    for (const [k, v] of chatBuckets.entries()) {
+      if (v.dayKey !== today) chatBuckets.delete(k);
     }
   }
 
@@ -125,9 +141,65 @@ export function checkAndConsumeChatQuota(params: {
       tier,
       usedToday: bucket.count,
       dailyLimit,
-      remaining: Math.max(0, dailyLimit - bucket.count),
+      remaining: isAdmin ? 999999 : Math.max(0, dailyLimit - bucket.count),
       cooldownSec: Math.ceil(cooldownMs / 1000),
       paidApiProtected,
+      unlimited: isAdmin,
     },
+  };
+}
+
+export function checkAndConsumeWalrusQuota(params: {
+  request: Request;
+  walletAddress?: string;
+}): { allowed: boolean; error?: string; remaining: number; dailyLimit: number } {
+  const resolved = resolveClientKey(params.request, params.walletAddress);
+  const isAdmin = resolved.tier === "admin";
+  if (isAdmin) {
+    return { allowed: true, remaining: 999999, dailyLimit: 999999 };
+  }
+
+  const today = utcDayKey();
+  const now = Date.now();
+  const existing = walrusBuckets.get(resolved.key);
+  const bucket: BucketState =
+    existing && existing.dayKey === today
+      ? existing
+      : { dayKey: today, count: 0, lastMessageAt: 0 };
+
+  const elapsed = now - bucket.lastMessageAt;
+  if (bucket.lastMessageAt > 0 && elapsed < WALRUS_COOLDOWN_MS) {
+    const waitSec = Math.max(1, Math.ceil((WALRUS_COOLDOWN_MS - elapsed) / 1000));
+    return {
+      allowed: false,
+      error: `Please wait ${waitSec}s before saving another memory snapshot to Walrus.`,
+      remaining: Math.max(0, WALRUS_DAILY_LIMIT - bucket.count),
+      dailyLimit: WALRUS_DAILY_LIMIT,
+    };
+  }
+
+  if (bucket.count >= WALRUS_DAILY_LIMIT) {
+    return {
+      allowed: false,
+      error: `Daily Walrus memory backup limit reached (${WALRUS_DAILY_LIMIT}/day). Resets at 00:00 UTC.`,
+      remaining: 0,
+      dailyLimit: WALRUS_DAILY_LIMIT,
+    };
+  }
+
+  bucket.count += 1;
+  bucket.lastMessageAt = now;
+  walrusBuckets.set(resolved.key, bucket);
+
+  if (walrusBuckets.size > 2000) {
+    for (const [k, v] of walrusBuckets.entries()) {
+      if (v.dayKey !== today) walrusBuckets.delete(k);
+    }
+  }
+
+  return {
+    allowed: true,
+    remaining: Math.max(0, WALRUS_DAILY_LIMIT - bucket.count),
+    dailyLimit: WALRUS_DAILY_LIMIT,
   };
 }

@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
-import { uploadBytesToWalrus } from "@/lib/walrus";
+import { checkAndConsumeWalrusQuota } from "@/lib/rate-limiter";
 import { WALRUS_AGGREGATOR_URL } from "@/lib/sui-config";
+import { isValidSuiAddress, verifyOwnedLofiNft } from "@/lib/sui-nft-verify";
+import { uploadBytesToWalrus } from "@/lib/walrus";
 
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
+      walletAddress?: string;
       companionName?: string;
       archetype?: number;
       level?: number;
@@ -14,9 +17,48 @@ export async function POST(request: Request) {
       diaryNotes?: string[];
     };
 
+    if (!isValidSuiAddress(body.walletAddress)) {
+      return NextResponse.json(
+        {
+          code: "WALLET_REQUIRED",
+          error:
+            "Connect your Nightly Wallet (Sui Testnet) to save AI memories to Walrus.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const nftCheck = await verifyOwnedLofiNft(body.walletAddress);
+    if (!nftCheck.ok) {
+      return NextResponse.json(
+        {
+          code: "NFT_REQUIRED",
+          error:
+            "Mint your 3D Yeti NFT on Sui Testnet first to save AI memories to Walrus.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const walrusRate = checkAndConsumeWalrusQuota({
+      request,
+      walletAddress: body.walletAddress,
+    });
+    if (!walrusRate.allowed) {
+      return NextResponse.json(
+        {
+          error: walrusRate.error,
+          remaining: walrusRate.remaining,
+          dailyLimit: walrusRate.dailyLimit,
+        },
+        { status: 429 }
+      );
+    }
+
     const payload = {
       schema: "mylofi.ai/memory-diary/v1",
       savedAt: new Date().toISOString(),
+      owner: body.walletAddress,
       companion: {
         name: body.companionName || "Lofi",
         archetype: body.archetype ?? 0,

@@ -5,6 +5,7 @@ import type {
   ByokOverrides,
   LofiAnimationClip,
   LofiMood,
+  ProviderQuotaAlert,
   StarterArchetypeId,
 } from "./types";
 
@@ -19,13 +20,21 @@ export interface ProviderRuntime {
 const DEFAULT_ORDER: Exclude<AiProviderId, "local-fallback">[] = [
   "gemini",
   "groq",
+  "freeai",
   "xai",
   "custom",
+  "custom2",
+  "powertokens",
 ];
 
-// In-memory cooldown circuit breaker for quota-exhausted (429 / 402) server providers
+// In-memory cooldown circuit breaker + owner-only quota exhaustion tracker (429 / 402)
 const COOLDOWN_MS = 60_000;
+const ALERT_TTL_MS = 30 * 60 * 1000;
 const providerCooldownUntil = new Map<string, { until: number; reason: string }>();
+const providerQuotaAlerts = new Map<
+  Exclude<AiProviderId, "local-fallback">,
+  ProviderQuotaAlert
+>();
 
 function cooldownKey(p: ProviderRuntime): string {
   return `${p.id}:${p.isUserSupplied ? "byok" : "server"}:${p.model}`;
@@ -42,12 +51,53 @@ function getActiveCooldown(p: ProviderRuntime): { remainingSec: number; reason: 
   return { remainingSec: Math.ceil(rem / 1000), reason: rec.reason };
 }
 
+function recordQuotaAlert(
+  providerId: Exclude<AiProviderId, "local-fallback">,
+  model: string,
+  statusCode: number,
+  reason: string
+) {
+  if (statusCode !== 429 && statusCode !== 402) return;
+  providerQuotaAlerts.set(providerId, {
+    provider: providerId,
+    model,
+    statusCode,
+    reason: reason.slice(0, 140),
+    hitAtMs: Date.now(),
+    cooldownSec: Math.ceil(COOLDOWN_MS / 1000),
+  });
+}
+
+function clearQuotaAlert(providerId: Exclude<AiProviderId, "local-fallback">) {
+  providerQuotaAlerts.delete(providerId);
+}
+
+export function getProviderQuotaAlerts(): ProviderQuotaAlert[] {
+  const now = Date.now();
+  const out: ProviderQuotaAlert[] = [];
+  for (const [id, alert] of providerQuotaAlerts.entries()) {
+    if (now - alert.hitAtMs > ALERT_TTL_MS) {
+      providerQuotaAlerts.delete(id);
+      continue;
+    }
+    const elapsedSec = Math.floor((now - alert.hitAtMs) / 1000);
+    out.push({
+      ...alert,
+      cooldownSec: Math.max(0, Math.ceil(COOLDOWN_MS / 1000) - elapsedSec),
+    });
+  }
+  return out.sort((a, b) => b.hitAtMs - a.hitAtMs);
+}
+
 function markCooldownIfExhausted(p: ProviderRuntime, statusCode: number, reason: string) {
   if (statusCode === 429 || statusCode === 402 || statusCode === 503) {
     providerCooldownUntil.set(cooldownKey(p), {
       until: Date.now() + COOLDOWN_MS,
       reason: `HTTP ${statusCode}: ${reason.slice(0, 90)}`,
     });
+  }
+  if (statusCode === 429 || statusCode === 402) {
+    recordQuotaAlert(p.id, p.model, statusCode, reason);
   }
 }
 
@@ -101,7 +151,10 @@ export function resolveProviders(byok?: ByokOverrides): ProviderRuntime[] {
   const rawOrder =
     byok?.providerOrder && byok.providerOrder.length > 0
       ? byok.providerOrder
-      : (process.env.AI_PROVIDER_ORDER || "gemini,groq,xai,custom")
+      : (
+          process.env.AI_PROVIDER_ORDER ||
+          "gemini,groq,freeai,xai,custom,custom2,powertokens"
+        )
           .split(",")
           .map((s) => s.trim().toLowerCase())
           .filter(Boolean);
@@ -109,7 +162,13 @@ export function resolveProviders(byok?: ByokOverrides): ProviderRuntime[] {
   const uniqueOrder: Exclude<AiProviderId, "local-fallback">[] = [];
   for (const item of [...rawOrder, ...DEFAULT_ORDER]) {
     if (
-      (item === "gemini" || item === "groq" || item === "xai" || item === "custom") &&
+      (item === "gemini" ||
+        item === "groq" ||
+        item === "freeai" ||
+        item === "xai" ||
+        item === "custom" ||
+        item === "custom2" ||
+        item === "powertokens") &&
       !uniqueOrder.includes(item)
     ) {
       uniqueOrder.push(item);
@@ -138,6 +197,22 @@ export function resolveProviders(byok?: ByokOverrides): ProviderRuntime[] {
           ).trim(),
           isUserSupplied: Boolean(byok?.groqApiKey?.trim()),
         };
+      case "freeai":
+        return {
+          id,
+          apiKey: (byok?.freeaiApiKey || process.env.FREEAI_API_KEY || "").trim(),
+          baseUrl: (
+            byok?.freeaiBaseUrl ||
+            process.env.FREEAI_BASE_URL ||
+            "https://www.freeai.com/api/v1"
+          ).trim(),
+          model: (
+            byok?.freeaiModel ||
+            process.env.FREEAI_MODEL ||
+            "auto/chat:free"
+          ).trim(),
+          isUserSupplied: Boolean(byok?.freeaiApiKey?.trim()),
+        };
       case "xai":
         return {
           id,
@@ -153,10 +228,50 @@ export function resolveProviders(byok?: ByokOverrides): ProviderRuntime[] {
           baseUrl: (
             byok?.customBaseUrl ||
             process.env.CUSTOM_AI_BASE_URL ||
-            "https://openrouter.ai/api/v1"
+            "https://api.vikey.ai/v1"
           ).trim(),
           model: (byok?.customModel || process.env.CUSTOM_AI_MODEL || "openai/gpt-6-luna").trim(),
           isUserSupplied: Boolean(byok?.customApiKey?.trim()),
+        };
+      case "custom2":
+        return {
+          id,
+          apiKey: (byok?.custom2ApiKey || process.env.CUSTOM_AI_API_KEY_2 || "").trim(),
+          baseUrl: (
+            byok?.custom2BaseUrl ||
+            process.env.CUSTOM_AI_BASE_URL_2 ||
+            byok?.customBaseUrl ||
+            process.env.CUSTOM_AI_BASE_URL ||
+            "https://api.vikey.ai/v1"
+          ).trim(),
+          model: (
+            byok?.custom2Model ||
+            process.env.CUSTOM_AI_MODEL_2 ||
+            byok?.customModel ||
+            process.env.CUSTOM_AI_MODEL ||
+            "openai/gpt-6-luna"
+          ).trim(),
+          isUserSupplied: Boolean(byok?.custom2ApiKey?.trim()),
+        };
+      case "powertokens":
+        return {
+          id,
+          apiKey: (
+            byok?.powertokensApiKey ||
+            process.env.POWERTOKENS_API_KEY ||
+            ""
+          ).trim(),
+          baseUrl: (
+            byok?.powertokensBaseUrl ||
+            process.env.POWERTOKENS_BASE_URL ||
+            "https://api.powertokens.ai/v1"
+          ).trim(),
+          model: (
+            byok?.powertokensModel ||
+            process.env.POWERTOKENS_MODEL ||
+            "deepseek-v4-1-flash-260910"
+          ).trim(),
+          isUserSupplied: Boolean(byok?.powertokensApiKey?.trim()),
         };
     }
   });
@@ -215,22 +330,33 @@ function extractOpenAiContent(json: Record<string, unknown>): string {
     | Array<{
         message?: {
           content?: string | Array<{ type?: string; text?: string }>;
+          reasoning_content?: string;
+          reasoning?: string;
         };
       }>
     | undefined;
-  const content = choices?.[0]?.message?.content;
+  const msg = choices?.[0]?.message;
+  const content = msg?.content;
   if (typeof content === "string" && content.trim()) {
-    return content;
+    // Strip inline <think>...</think> blocks from open-weight reasoning models
+    const stripped = content.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    if (stripped) return stripped;
   }
   if (Array.isArray(content)) {
     const joined = content
       .map((part) => (typeof part?.text === "string" ? part.text : ""))
       .join("")
+      .replace(/<think>[\s\S]*?<\/think>/gi, "")
       .trim();
     if (joined) return joined;
   }
   if (typeof json.output_text === "string" && json.output_text.trim()) {
-    return json.output_text;
+    return json.output_text.trim();
+  }
+  // If a reasoning model embedded its JSON answer inside reasoning_content before hitting token cap
+  const reasoning = msg?.reasoning_content || msg?.reasoning;
+  if (typeof reasoning === "string" && reasoning.includes("{") && reasoning.includes('"reply"')) {
+    return reasoning;
   }
   return "";
 }
@@ -333,9 +459,10 @@ async function callOpenAiCompatible(
     useJsonMode: boolean;
     useCompletionTokens: boolean;
     includeTemp: boolean;
+    tokens: number;
   }) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20000);
+    const timer = setTimeout(() => controller.abort(), 22000);
     try {
       const payload: Record<string, unknown> = {
         model: provider.model,
@@ -346,9 +473,9 @@ async function callOpenAiCompatible(
       };
       if (opts.includeTemp) payload.temperature = 0.72;
       if (opts.useCompletionTokens) {
-        payload.max_completion_tokens = maxTokens;
+        payload.max_completion_tokens = opts.tokens;
       } else {
-        payload.max_tokens = maxTokens;
+        payload.max_tokens = opts.tokens;
       }
       if (opts.useJsonMode) {
         payload.response_format = { type: "json_object" };
@@ -381,11 +508,17 @@ async function callOpenAiCompatible(
   };
 
   const runWithJsonFallback = async () => {
+    const initialTokens =
+      provider.id === "freeai" || provider.id === "powertokens"
+        ? Math.max(maxTokens, 1024)
+        : maxTokens;
+    const preferJsonMode = provider.id !== "freeai";
     try {
       return await runReq({
-        useJsonMode: true,
+        useJsonMode: preferJsonMode,
         useCompletionTokens: false,
         includeTemp: true,
+        tokens: initialTokens,
       });
     } catch (err) {
       if (err instanceof ProviderHttpError && (err.status === 400 || err.status === 422)) {
@@ -395,6 +528,16 @@ async function callOpenAiCompatible(
           useCompletionTokens:
             msg.includes("max_completion_tokens") || msg.includes("unsupported_parameter"),
           includeTemp: !msg.includes("temperature"),
+          tokens: Math.max(initialTokens, 1536),
+        });
+      }
+      // If a reasoning model spent all tokens inside thinking leaving empty content, retry once with 2048 headroom
+      if (err instanceof Error && err.message.startsWith("Empty ")) {
+        return await runReq({
+          useJsonMode: false,
+          useCompletionTokens: false,
+          includeTemp: true,
+          tokens: 2048,
         });
       }
       throw err;
@@ -453,10 +596,12 @@ export async function runAiJsonWithFailover<T>(options: {
       continue;
     }
 
-    // Protect user's paid server custom key (e.g., openai/gpt-6-luna) from unauthenticated Guests
+    // Protect user's paid server keys (Vikey #1/#2 & PowerTokens) from unauthenticated Guests
     if (
       options.protectPaidServerKeys &&
-      provider.id === "custom" &&
+      (provider.id === "custom" ||
+        provider.id === "custom2" ||
+        provider.id === "powertokens") &&
       !provider.isUserSupplied
     ) {
       attempts.push({
@@ -501,6 +646,7 @@ export async function runAiJsonWithFailover<T>(options: {
 
       const validated = options.validate(parsed, raw);
       const latencyMs = Date.now() - started;
+      clearQuotaAlert(provider.id);
 
       attempts.push({
         provider: provider.id,
@@ -516,6 +662,7 @@ export async function runAiJsonWithFailover<T>(options: {
           model: provider.model,
           latencyMs,
           attempts,
+          quotaAlerts: getProviderQuotaAlerts(),
         },
       };
     } catch (err) {
@@ -552,6 +699,7 @@ export async function runAiJsonWithFailover<T>(options: {
       model: "mylofi-companion-engine-v2",
       latencyMs,
       attempts,
+      quotaAlerts: getProviderQuotaAlerts(),
     },
   };
 }
@@ -608,7 +756,7 @@ export async function testAllConfiguredProviders(
           p,
           'Reply ONLY with JSON: {"reply":"Stay frosty!"}',
           "Ping check. Respond concisely.",
-          256
+          1024
         );
         const latencyMs = Date.now() - started;
         let sample = raw.trim().slice(0, 80);
@@ -618,6 +766,7 @@ export async function testAllConfiguredProviders(
         } catch {
           // keep trimmed text
         }
+        clearQuotaAlert(p.id);
         return {
           id: p.id,
           model: p.model,
@@ -632,6 +781,9 @@ export async function testAllConfiguredProviders(
         const latencyMs = Date.now() - started;
         const msg = err instanceof Error ? err.message : "Unknown error";
         const statusCode = err instanceof ProviderHttpError ? err.status : 0;
+        if (statusCode === 429 || statusCode === 402) {
+          recordQuotaAlert(p.id, p.model, statusCode, msg);
+        }
         const status: ProviderHealthCheck["status"] =
           statusCode === 429 || statusCode === 402
             ? "quota_exhausted"
@@ -664,7 +816,7 @@ export interface LofiChatCorePayload {
 }
 
 /**
- * General-topic intelligent fallback companion engine (supports Indonesian & English, any topic!)
+ * Sui & Lofi Ecosystem fallback companion engine (supports Indonesian & English, strictly Sui-focused)
  */
 export function buildLocalLofiChatFallback(params: {
   message: string;
@@ -675,7 +827,7 @@ export function buildLocalLofiChatFallback(params: {
   const msg = params.message.trim();
   const lower = msg.toLowerCase();
   const isIndo =
-    /\b(apa|siapa|kenapa|gimana|bagaimana|kamu|aku|saya|bisa|halo|hai|pagi|malam|sore|tolong|saran|makan|ngoding|capek|semangat|bosan|kabar|crypto|buat|coba|dong|nih|ya|yuk)\b/i.test(
+    /\b(apa|siapa|kenapa|gimana|bagaimana|kamu|aku|saya|bisa|halo|hai|pagi|malam|sore|tolong|saran|koin|kripto|buat|coba|dong|nih|ya|yuk|jelaskan|tentang|seputar)\b/i.test(
       lower
     );
 
@@ -683,96 +835,83 @@ export function buildLocalLofiChatFallback(params: {
   const archVibe =
     params.archetype === 1
       ? isIndo
-        ? "jaket puffer oranyeku sudah siap tempur"
-        : "my orange puffer is zipped for action"
+        ? "jaket puffer oranyeku sudah siap jelajah ekosistem Sui"
+        : "my orange puffer is zipped for exploring the Sui ecosystem"
       : params.archetype === 2
         ? isIndo
-          ? "arsip salju & Walrus-ku selalu terbuka"
-          : "my Walrus lore archives are open"
+          ? "arsip Sui & Walrus-ku selalu terbuka"
+          : "my Sui & Walrus lore archives are open"
         : isIndo
-          ? "beat lo-fi di headphone-ku lagi santai banget"
-          : "the lo-fi beats in my headphones are smooth";
+          ? "beat lo-fi di headphone-ku lagi santai mantau Sui"
+          : "the lo-fi beats in my headphones are tuned to Sui";
 
-  if (/\b(hi|hello|halo|hai|hey|yo|pagi|malam|sore|kabar)\b/i.test(lower)) {
+  if (/\b(hi|hello|halo|hai|hey|yo|pagi|malam|sore|kabar|siapa|who)\b/i.test(lower)) {
     return {
       reply: isIndo
-        ? `Halo! Aku ${name} (Lv.${params.level}), ${archVibe}. Kita bisa ngobrol soal apa saja—coding, ide projek, curhat santai, atau serba-serbi Sui. Lagi mikirin apa hari ini?`
-        : `Hey there! I'm ${name} (Lv.${params.level}) and ${archVibe}. We can chat about anything—code, daily life, ideas, or Sui builds. What's on your mind?`,
+        ? `Halo! Aku ${name} (Lv.${params.level}), ${archVibe}. Yuk ngobrol apa saja seputar Sui Network, $LOFI, koin meme Sui, DeFi, Move, atau Walrus!`
+        : `Hey there! I'm ${name} (Lv.${params.level}) and ${archVibe}. Ask me anything about Sui Network, $LOFI, Sui memecoins, DeFi, Move, or Walrus!`,
       mood: "CHILL",
       suggestedAnimation: "wave_goodbye_01",
       iqResonanceDelta: 3,
-      diaryNote: `Greeted companion owner warmly at Level ${params.level}.`,
+      diaryNote: `Greeted Sui companion owner at Level ${params.level}.`,
     };
   }
 
-  if (/\b(capek|lelah|burnout|stres|stress|tired|sad|sedih|bosan|bored)\b/i.test(lower)) {
+  if (/\b(meme|memecoin|blub|fud|hippo|aaa|liq|axol|koin|coin|token|lofi|flurry)\b/i.test(lower)) {
     return {
       reply: isIndo
-        ? `Tarik napas pelan dulu ya—Yeti yang paling tangguh pun butuh istirahat di gletser. Minum segelas air dingin, rehat 10 menit, habis itu kita lanjut pelan-pelan bareng!`
-        : `Take a slow arctic breath—even the toughest Yeti pauses at basecamp. Grab a glass of cold water, rest 10 minutes, and we'll tackle it one step at a time.`,
-      mood: "CHILL",
-      suggestedAnimation: "idle",
-      iqResonanceDelta: 4,
-      diaryNote: "Shared a calm glacier recharge moment with owner.",
-    };
-  }
-
-  if (/\b(code|coding|ngoding|bug|error|typescript|move|react|ai|python|javascript)\b/i.test(lower)) {
-    return {
-      reply: isIndo
-        ? `Mode ngoding aktif! Tips cepat dari ${name}: pecah masalahnya jadi 1 fungsi kecil dulu, cek input/output nyatanya lewat log, baru sambungkan ke modul lain. Mau bahas bagian kode yang mana?`
-        : `Builder mode on! Quick tip from ${name}: isolate the smallest failing function first, inspect real inputs/outputs, then wire it back. Which part are we debugging?`,
-      mood: "FOCUSED",
-      suggestedAnimation: "idle",
-      iqResonanceDelta: 8,
-      diaryNote: `Brainstormed engineering & coding strategy: "${msg.slice(0, 60)}".`,
-    };
-  }
-
-  if (/\b(sui|walrus|lofi|nft|crypto|web3|blockchain|clay|hackathon|token)\b/i.test(lower)) {
-    return {
-      reply: isIndo
-        ? `Di Sui, karakterku ini Dynamic NFT asli—tiap quest harian tercatat lewat Sui Clock 0x6 dan memori obrolan kita bisa di-pin permanen ke Walrus Testnet. Stay frosty, Flurry!`
-        : `On Sui, I live as a real Dynamic NFT—daily quests are clock-verified via Sui 0x6 and our conversation memories can be pinned permanently to Walrus Testnet. Stay frosty!`,
+        ? `Ekosistem memecoin Sui lagi seru banget—dari $LOFI (Lofi the Yeti dengan misi air bersihnya) sampai BLUB, FUD, dan HIPPO yang aktif bareng komunitas! Selalu DYOR ya, mau bahas proyek Sui yang mana?`
+        : `Sui's memecoin scene is buzzing—from $LOFI (Lofi the Yeti and its clean-water mission) to community favorites like BLUB, FUD, and HIPPO! Always DYOR—which Sui community project catches your eye?`,
       mood: "HYPED",
       suggestedAnimation: "jump",
+      iqResonanceDelta: 6,
+      diaryNote: `Talked Sui memecoins & community culture: "${msg.slice(0, 60)}".`,
+    };
+  }
+
+  if (/\b(defi|dex|cetus|turbos|navi|scallop|suilend|deepbook|bluefin|aftermath|kriya|swap|stake|staking|yield|liquidity)\b/i.test(lower)) {
+    return {
+      reply: isIndo
+        ? `DeFi di Sui super ngebut berkat finalitas sub-detik dan DeepBook sebagai orderbook native—mulai dari Cetus, Turbos, Bluefin, sampai lending di NAVI, Scallop, dan Suilend. Mau bedah protokol yang mana?`
+        : `Sui DeFi runs blazing fast with sub-second finality and DeepBook's native CLOB—spanning Cetus, Turbos, Bluefin, plus lending on NAVI, Scallop, and Suilend. Which protocol should we dive into?`,
+      mood: "FOCUSED",
+      suggestedAnimation: "idle",
       iqResonanceDelta: 7,
-      diaryNote: `Discussed Sui & Walrus architecture: "${msg.slice(0, 60)}".`,
+      diaryNote: `Explored Sui DeFi protocols: "${msg.slice(0, 60)}".`,
     };
   }
 
-  if (/\b(makan|lapar|food|coffee|kopi|lunch|dinner|sarapan|minum)\b/i.test(lower)) {
+  if (/\b(sui|walrus|move|object|ptb|zklogin|suins|nft|clay|hackathon|nightly|testnet|mainnet|mysticeti|blockchain|web3|crypto)\b/i.test(lower)) {
     return {
       reply: isIndo
-        ? `Wah pas banget! Kalau aku sih tim air gletser dingin + camilan hangat biar stamina naik kayak quest Q-01. Kamu lagi pengen makan sesuatu yang berkuah hangat atau yang gurih renyah?`
-        : `Great timing! I'm all about crisp glacier water plus something warm to recharge stamina. Are you craving comfort soup or something crispy right now?`,
-      mood: "RADIANT",
-      suggestedAnimation: "dance_01",
-      iqResonanceDelta: 3,
-      diaryNote: `Chatted about food & recharge vibes.`,
+        ? `Di Sui, semuanya berbasis Object di Move 2024—karakterku ini Dynamic NFT asli, quest harian tercatat via Sui Clock 0x6, dan memori kita bisa di-pin permanen ke Walrus. Stay frosty, Flurry!`
+        : `On Sui, everything is an object in Move 2024—I live as a real Dynamic NFT, daily quests verify via Sui Clock 0x6, and our memories pin permanently to Walrus. Stay frosty!`,
+      mood: "FOCUSED",
+      suggestedAnimation: "jump",
+      iqResonanceDelta: 7,
+      diaryNote: `Discussed Sui & Walrus stack: "${msg.slice(0, 60)}".`,
     };
   }
 
-  if (/\b(dance|joget|nyanyi|party|keren|mantap|awesome|nice|gg|win|menang)\b/i.test(lower)) {
+  if (/\b(dance|joget|party|keren|mantap|awesome|nice|gg|win|menang|quest|level|wardrobe)\b/i.test(lower)) {
     return {
       reply: isIndo
-        ? `Gasss! Energi Flurry lagi penuh hari ini—yuk rayakan dengan satu putaran dansa arktik dan jangan lupa klaim Daily Quest biar levelku naik!`
-        : `Let's gooo! Peak Flurry energy right now—cue the arctic dance floor and don't forget our daily quests to level up!`,
+        ? `Gasss! Energi Flurry lagi penuh—yuk klaim Daily Quest Sui biar levelku naik dan buka semua gear 3D di Wardrobe!`
+        : `Let's gooo! Peak Flurry energy—claim today's Sui Daily Quests to level me up and unlock all 3D Wardrobe gear!`,
       mood: "RADIANT",
       suggestedAnimation: "dance_01",
       iqResonanceDelta: 5,
-      diaryNote: `Celebrated good vibes together!`,
+      diaryNote: `Celebrated Sui & Flurry vibes together!`,
     };
   }
 
-  const snippet = msg.length > 52 ? `${msg.slice(0, 49)}...` : msg;
   return {
     reply: isIndo
-      ? `Menarik banget bahasan soal "${snippet}"! Menurut sudut pandang santai ${name}, kunci terbaiknya adalah mulai dari langkah paling simpel yang bisa langsung kamu uji hari ini. Mau kita bedah ide lanjutannya bareng?`
-      : `Love that angle on "${snippet}"! From ${name}'s frost-cool perspective, the sharpest move is picking the simplest step you can test today. Want to brainstorm the next step together?`,
-    mood: "FOCUSED",
+      ? `Hehe, ${name} khusus spesialis ekosistem Sui, $LOFI, koin meme Sui, DeFi, Move, dan Walrus! Yuk tanya apa saja seputar dunia Sui Network atau proyek-proyek keren di Sui!`
+      : `Haha, ${name} is strictly a Sui & $LOFI ecosystem Yeti! Ask me anything about Sui Network, Sui memecoins, DeFi, Move, NFTs, or Walrus instead!`,
+    mood: "CHILL",
     suggestedAnimation: "wave_goodbye_01",
-    iqResonanceDelta: 5,
-    diaryNote: `Explored topic together: "${snippet}".`,
+    iqResonanceDelta: 2,
+    diaryNote: `Kept chat focused on the Sui & Lofi ecosystem.`,
   };
 }

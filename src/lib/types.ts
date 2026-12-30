@@ -1,4 +1,12 @@
-export type AiProviderId = "gemini" | "groq" | "xai" | "custom" | "local-fallback";
+export type AiProviderId =
+  | "gemini"
+  | "groq"
+  | "freeai"
+  | "xai"
+  | "custom"
+  | "custom2"
+  | "powertokens"
+  | "local-fallback";
 
 export type StarterArchetypeId = 0 | 1 | 2;
 export type StarterSlug = "streetwear" | "explorer" | "mystic";
@@ -24,11 +32,20 @@ export interface ByokOverrides {
   geminiModel?: string;
   groqApiKey?: string;
   groqModel?: string;
+  freeaiApiKey?: string;
+  freeaiBaseUrl?: string;
+  freeaiModel?: string;
   xaiApiKey?: string;
   xaiModel?: string;
   customApiKey?: string;
   customBaseUrl?: string;
   customModel?: string;
+  custom2ApiKey?: string;
+  custom2BaseUrl?: string;
+  custom2Model?: string;
+  powertokensApiKey?: string;
+  powertokensBaseUrl?: string;
+  powertokensModel?: string;
 }
 
 export interface AiAttemptLog {
@@ -39,11 +56,21 @@ export interface AiAttemptLog {
   reason?: string;
 }
 
+export interface ProviderQuotaAlert {
+  provider: Exclude<AiProviderId, "local-fallback">;
+  model: string;
+  statusCode: number;
+  reason: string;
+  hitAtMs: number;
+  cooldownSec: number;
+}
+
 export interface AiMeta {
   provider: AiProviderId;
   model: string;
   latencyMs: number;
   attempts: AiAttemptLog[];
+  quotaAlerts?: ProviderQuotaAlert[];
 }
 
 export interface LofiCompanionState {
@@ -80,12 +107,13 @@ export interface ChatMessage {
 }
 
 export interface ChatQuotaInfo {
-  tier: "guest" | "wallet" | "byok";
+  tier: "guest" | "wallet" | "byok" | "admin";
   usedToday: number;
   dailyLimit: number;
   remaining: number;
   cooldownSec: number;
   paidApiProtected: boolean;
+  unlimited?: boolean;
 }
 
 export interface ChatApiResponse {

@@ -32,6 +32,22 @@ export const WALRUS_AGGREGATOR_URL =
 export const REQUIRE_WALLET_GATE =
   (process.env.NEXT_PUBLIC_REQUIRE_WALLET_GATE || "false").toLowerCase() === "true";
 
+// Owner/Admin Sui wallet addresses allowed to see & test the AI Failover Router console
+const DEFAULT_ADMIN_WALLET =
+  "0xdf3e0f8736e80cd5a0834c0b72babb86e922bab4ab79b92e3a875239f9b7b941";
+
+export const ADMIN_WALLETS: string[] = (
+  process.env.NEXT_PUBLIC_ADMIN_WALLETS || DEFAULT_ADMIN_WALLET
+)
+  .split(",")
+  .map((a) => a.trim().toLowerCase())
+  .filter(Boolean);
+
+export function isAdminWallet(address?: string | null): boolean {
+  if (!address) return false;
+  return ADMIN_WALLETS.includes(address.trim().toLowerCase());
+}
+
 export function isMyLofiContractConfigured(): boolean {
   return (
     MYLOFI_PACKAGE_ID.startsWith("0x") &&

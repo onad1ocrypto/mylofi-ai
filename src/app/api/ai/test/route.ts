@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
-import { testAllConfiguredProviders } from "@/lib/ai-router";
+import {
+  getProviderQuotaAlerts,
+  testAllConfiguredProviders,
+} from "@/lib/ai-router";
 import { isPaidApiProtected } from "@/lib/rate-limiter";
+import { isAdminWallet } from "@/lib/sui-config";
 import type { ByokOverrides } from "@/lib/types";
 
 // Lightweight cooldown so the diagnostic endpoint cannot be spammed
@@ -24,7 +28,15 @@ export async function POST(request: Request) {
 
     const body = (await request.json().catch(() => ({}))) as {
       byok?: ByokOverrides;
+      walletAddress?: string;
     };
+
+    if (!isAdminWallet(body.walletAddress)) {
+      return NextResponse.json(
+        { error: "Owner wallet authorization required for live AI diagnostics." },
+        { status: 403 }
+      );
+    }
 
     const results = await testAllConfiguredProviders(body.byok);
     const healthyCount = results.filter((r) => r.status === "ok").length;
@@ -36,6 +48,7 @@ export async function POST(request: Request) {
       configuredCount,
       healthyCount,
       results,
+      quotaAlerts: getProviderQuotaAlerts(),
     });
   } catch (err) {
     return NextResponse.json(

@@ -4,8 +4,17 @@ import {
   runAiJsonWithFailover,
   type LofiChatCorePayload,
 } from "@/lib/ai-router";
+import { buildCmcPromptContext } from "@/lib/coinmarketcap";
+import { buildCryptoNewsPromptContext } from "@/lib/crypto-news";
+import {
+  DEFAULT_LANGUAGE,
+  getLanguageMeta,
+  isValidLanguage,
+  type AppLanguage,
+} from "@/lib/i18n";
 import { getStarterById } from "@/lib/lofi-catalog";
 import { checkAndConsumeChatQuota } from "@/lib/rate-limiter";
+import { isValidSuiAddress, verifyOwnedLofiNft } from "@/lib/sui-nft-verify";
 import type {
   ByokOverrides,
   ChatApiResponse,
@@ -27,8 +36,11 @@ function hasAnyByokKey(byok?: ByokOverrides): boolean {
   return Boolean(
     byok.geminiApiKey?.trim() ||
       byok.groqApiKey?.trim() ||
+      byok.freeaiApiKey?.trim() ||
       byok.xaiApiKey?.trim() ||
-      byok.customApiKey?.trim()
+      byok.customApiKey?.trim() ||
+      byok.custom2ApiKey?.trim() ||
+      byok.powertokensApiKey?.trim()
   );
 }
 
@@ -48,6 +60,7 @@ export async function POST(request: Request) {
         streakDays?: number;
       };
       walletAddress?: string;
+      language?: AppLanguage;
       byok?: ByokOverrides;
     };
 
@@ -60,7 +73,32 @@ export async function POST(request: Request) {
     }
     const cleanMessage = rawMessage.slice(0, 400);
 
-    const byokActive = hasAnyByokKey(body.byok);
+    // Stage 1 Gate: Require connected Sui wallet (Nightly)
+    if (!isValidSuiAddress(body.walletAddress)) {
+      return NextResponse.json(
+        {
+          code: "WALLET_REQUIRED",
+          error:
+            "Connect your Nightly Wallet (Sui Testnet) to chat with Frosty AI.",
+        },
+        { status: 403 }
+      );
+    }
+
+    // Stage 2 Gate: Verify wallet owns >= 1 on-chain LofiCompanion NFT (owner wallet bypasses)
+    const nftCheck = await verifyOwnedLofiNft(body.walletAddress);
+    if (!nftCheck.ok) {
+      return NextResponse.json(
+        {
+          code: "NFT_REQUIRED",
+          error:
+            "Mint your 3D Yeti NFT on Sui Testnet first to unlock AI Chat (60 chats/day).",
+        },
+        { status: 403 }
+      );
+    }
+
+    const byokActive = nftCheck.isAdmin && hasAnyByokKey(body.byok);
     const rate = checkAndConsumeChatQuota({
       request,
       walletAddress: body.walletAddress,
@@ -93,16 +131,33 @@ export async function POST(request: Request) {
       )
       .join("\n");
 
+    const selectedLang: AppLanguage = isValidLanguage(body.language)
+      ? body.language
+      : DEFAULT_LANGUAGE;
+    const langMeta = getLanguageMeta(selectedLang);
+    const [cmcContext, newsContext] = await Promise.all([
+      buildCmcPromptContext(cleanMessage),
+      buildCryptoNewsPromptContext(cleanMessage),
+    ]);
+
     const systemPrompt = [
-      `You are ${companionName}, a living 3D AI Yeti companion (${starter.name} — ${starter.subtitle}) inside MyLofi AI on Sui & Walrus.`,
-      `Personality: warm, frost-cool, genuinely helpful, witty, and grounded. You can talk intelligently about ANY topic the user brings up (daily life, coding, science, business, music, crypto, Sui, advice, jokes) — never refuse general topics.`,
-      `ALWAYS reply in the EXACT SAME LANGUAGE the user writes in (Indonesian if they write Indonesian, English if English).`,
-      `Keep replies concise (1 to 3 crisp sentences, max ~260 chars) so your 3D clay lip-sync and voice feel snappy and alive.`,
+      `You are ${companionName}, a living 3D AI Yeti crypto & Sui companion (${starter.name} — ${starter.subtitle}) inside MyLofi AI on Sui & Walrus for CLAY Hackathon III.`,
+      `Personality: warm, frost-cool, witty, sharp, analytical, and proud of the Sui & Flurry community.`,
+      `TOPIC SCOPE — Answer ANY question related to Cryptocurrency, Live CoinMarketCap Market Data, Crypto News, Web3, & Sui:`,
+      `1) ALL Cryptocurrency & Live CoinMarketCap Intelligence: BTC, ETH, SOL, XRP, BNB, ZEC, HYPE, altcoins, memecoins, stablecoins, prices, market cap, 24h/7d/30d momentum, Fear & Greed sentiment, BTC dominance, trending coins, top gainers/losers, crypto sectors, latest crypto/Sui news headlines, tokenomics, DeFi, and Web3.`,
+      `2) Price Outlook, News & Prediction Questions (e.g., "prediksi BTC?", "berita crypto hari ini?", "prospek ETH?"): NEVER refuse! Give a sharp, data-driven scenario outlook (bullish catalyst vs bearish risk) grounded directly in the LIVE COINMARKETCAP numbers AND LATEST CRYPTO NEWS HEADLINES provided (cite CoinMarketCap + media source like CoinDesk/Cointelegraph/Decrypt/The Block/Sui Blog naturally). Include a short NFA / DYOR note. Never fabricate live numbers or headlines if missing.`,
+      `3) Sui Network, $LOFI & Sui Ecosystem: Move 2024, object model, PTBs, zkLogin, Walrus storage, DeepBook, Nightly wallet, $LOFI clean-water mission, BLUB, FUD, HIPPO, CETUS, NAVI, Scallop, Bluefin, and Sui NFTs.`,
+      `4) MyLofi AI companion features (quests, stats, 3D wardrobe, Walrus memory diary, on-chain leaderboard) and brief friendly greetings.`,
+      `REFUSAL RULE FOR NON-CRYPTO OFF-TOPIC: Only deflect topics completely unrelated to Crypto, Finance/Web3, Sui, or MyLofi AI (e.g., cooking recipes, school homework, celebrity gossip) politely in 1–2 short sentences.`,
+      `LANGUAGE RULE: Default UI language is ${langMeta.aiName}. Reply in the EXACT language the user wrote in (or ${langMeta.aiName} if ambiguous). Supported languages include English, Indonesian, Chinese, Vietnamese, Thai, Russian, and Spanish.`,
+      `Keep replies crisp, high-signal, and easy to read (2 to 4 clear sentences, max ~460 chars) so your 3D lip-sync and analysis both feel sharp.`,
       `Return ONLY valid JSON matching: {"reply": string, "mood": "CHILL"|"HYPED"|"FOCUSED"|"RADIANT", "suggestedAnimation": "idle"|"wave_goodbye_01"|"dance_01"|"jump", "iqResonanceDelta": integer 2..10, "diaryNote": short 1-sentence memory note}.`,
     ].join(" ");
 
     const userPrompt = [
-      `Companion status: Level ${level}, Mood ${comp.mood || "CHILL"}, Streak ${comp.streakDays || 1}d.`,
+      `Companion status: Level ${level}, Mood ${comp.mood || "CHILL"}, Streak ${comp.streakDays || 1}d, Preferred UI language: ${langMeta.aiName}.`,
+      cmcContext,
+      newsContext,
       recentHistory ? `Recent chat:\n${recentHistory}` : "",
       `User says: "${cleanMessage}"`,
     ]
@@ -112,18 +167,34 @@ export async function POST(request: Request) {
     const { data, meta } = await runAiJsonWithFailover<LofiChatCorePayload>({
       systemPrompt,
       userPrompt,
-      byok: body.byok,
-      protectPaidServerKeys: rate.quota.paidApiProtected,
-      maxTokens: 420,
+      byok: nftCheck.isAdmin ? body.byok : undefined,
+      protectPaidServerKeys: false,
+      maxTokens: 1400,
       validate: (parsed, rawText) => {
         const obj = (parsed && typeof parsed === "object"
           ? parsed
           : {}) as Record<string, unknown>;
-        const replyCandidate = String(obj.reply || rawText || "")
-          .replace(/^```(?:json)?|```$/gi, "")
-          .trim();
+        let replyCandidate = typeof obj.reply === "string" ? obj.reply.trim() : "";
+
+        // Bulletproof recovery if an LLM truncates JSON mid-diaryNote: never leak raw {"reply":...} into chat!
+        if (!replyCandidate && rawText) {
+          const m = rawText.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)"/);
+          if (m?.[1]) {
+            try {
+              replyCandidate = JSON.parse(`"${m[1]}"`);
+            } catch {
+              replyCandidate = m[1].replace(/\\n/g, " ").replace(/\\"/g, '"');
+            }
+          } else {
+            replyCandidate = rawText
+              .replace(/^```(?:json)?|```$/gi, "")
+              .replace(/^\s*\{\s*"reply"\s*:\s*"?/i, "")
+              .replace(/"\s*,\s*"mood"[\s\S]*$/i, "")
+              .trim();
+          }
+        }
         if (!replyCandidate) throw new Error("Missing reply text");
-        const reply = replyCandidate.slice(0, 480);
+        const reply = replyCandidate.slice(0, 620);
 
         const mood = VALID_MOODS.includes(obj.mood as LofiMood)
           ? (obj.mood as LofiMood)
@@ -153,9 +224,19 @@ export async function POST(request: Request) {
         }),
     });
 
+    // Strictly hide provider exhaustion alerts & internal attempts from non-owner wallets
+    const safeMeta = nftCheck.isAdmin
+      ? meta
+      : {
+          provider: meta.provider,
+          model: meta.model,
+          latencyMs: meta.latencyMs,
+          attempts: [],
+        };
+
     const response: ChatApiResponse = {
       ...data,
-      meta,
+      meta: safeMeta,
       quota: rate.quota,
     };
 

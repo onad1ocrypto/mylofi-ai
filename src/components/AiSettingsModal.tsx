@@ -12,7 +12,11 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { AiMeta, ByokOverrides } from "@/lib/types";
+import type {
+  AiMeta,
+  ByokOverrides,
+  ProviderQuotaAlert,
+} from "@/lib/types";
 
 interface ServerProviderInfo {
   id: string;
@@ -38,18 +42,24 @@ interface AiSettingsModalProps {
   open: boolean;
   onClose: () => void;
   serverProviders: ServerProviderInfo[];
+  quotaAlerts?: ProviderQuotaAlert[];
+  onQuotaAlertsUpdate?: (alerts: ProviderQuotaAlert[]) => void;
   byok: ByokOverrides;
   onChangeByok: (next: ByokOverrides) => void;
   lastMeta: AiMeta | null;
+  walletAddress?: string;
 }
 
 export function AiSettingsModal({
   open,
   onClose,
   serverProviders,
+  quotaAlerts = [],
+  onQuotaAlertsUpdate,
   byok,
   onChangeByok,
   lastMeta,
+  walletAddress,
 }: AiSettingsModalProps) {
   const [testing, setTesting] = useState(false);
   const [testError, setTestError] = useState<string | null>(null);
@@ -66,16 +76,20 @@ export function AiSettingsModal({
       const res = await fetch("/api/ai/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ byok }),
+        body: JSON.stringify({ byok, walletAddress }),
       });
       const data = (await res.json()) as {
         results?: ProviderTestResult[];
+        quotaAlerts?: ProviderQuotaAlert[];
         error?: string;
       };
       if (!res.ok || !data.results) {
         setTestError(data.error || "Live test failed.");
       } else {
         setTestResults(data.results);
+        if (Array.isArray(data.quotaAlerts) && onQuotaAlertsUpdate) {
+          onQuotaAlertsUpdate(data.quotaAlerts);
+        }
       }
     } catch (err) {
       setTestError(err instanceof Error ? err.message : "Network error");
@@ -95,7 +109,7 @@ export function AiSettingsModal({
                 MULTI-PROVIDER AI AUTO-FAILOVER ROUTER
               </h2>
               <p className="font-mono-tech text-[11px] text-slate-400">
-                Cascade: Gemini Free → Groq Free → xAI Grok → Custom (openai/gpt-6-luna) → Local Engine
+                Cascade: Gemini Free → Groq Free → FreeAI (auto/chat:free) → xAI → Vikey #1/#2 → PowerTokens → Local Engine
               </p>
             </div>
           </div>
@@ -107,6 +121,34 @@ export function AiSettingsModal({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Owner-Only Active Provider Quota / Limit Exhausted Alerts */}
+        {quotaAlerts.length > 0 && (
+          <div className="rounded-lg bg-rose-950/55 border border-rose-400/65 p-3 flex flex-col gap-1.5">
+            <div className="font-display text-xs font-bold tracking-wider uppercase text-rose-200 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+              OWNER ALERT: API LIMIT / QUOTA HABIS ({quotaAlerts.length})
+            </div>
+            <div className="space-y-1">
+              {quotaAlerts.map((al) => (
+                <div
+                  key={`${al.provider}-${al.hitAtMs}`}
+                  className="font-mono-tech text-[10px] text-rose-100/95 bg-slate-950/70 border border-rose-500/35 rounded px-2.5 py-1 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span>
+                    <strong className="uppercase text-amber-300">
+                      {al.provider}
+                    </strong>{" "}
+                    ({al.model}) · HTTP {al.statusCode}
+                  </span>
+                  <span className="text-rose-200/80 truncate max-w-[320px]">
+                    {al.reason}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Failover Chain Visual + Live Diagnostic Trigger */}
         <div className="console-well rounded-lg p-3 flex flex-col gap-2.5">
@@ -135,8 +177,11 @@ export function AiSettingsModal({
               const hasLocalByok =
                 (p.id === "gemini" && Boolean(byok.geminiApiKey)) ||
                 (p.id === "groq" && Boolean(byok.groqApiKey)) ||
+                (p.id === "freeai" && Boolean(byok.freeaiApiKey)) ||
                 (p.id === "xai" && Boolean(byok.xaiApiKey)) ||
-                (p.id === "custom" && Boolean(byok.customApiKey));
+                (p.id === "custom" && Boolean(byok.customApiKey)) ||
+                (p.id === "custom2" && Boolean(byok.custom2ApiKey)) ||
+                (p.id === "powertokens" && Boolean(byok.powertokensApiKey));
               const active = p.configured || hasLocalByok;
               return (
                 <React.Fragment key={p.id}>
@@ -294,7 +339,22 @@ export function AiSettingsModal({
 
             <div>
               <label className="block font-mono-tech text-[10px] text-slate-300 mb-1">
-                3. XAI GROK API KEY
+                3. FREEAI.COM API KEY (FREE AUTO-ROUTE)
+              </label>
+              <input
+                type="password"
+                value={byok.freeaiApiKey || ""}
+                onChange={(e) =>
+                  onChangeByok({ ...byok, freeaiApiKey: e.target.value })
+                }
+                placeholder="FreeAI token (auto/chat:free)"
+                className="w-full console-well rounded px-2.5 py-1.5 font-mono-tech text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-sky-400"
+              />
+            </div>
+
+            <div>
+              <label className="block font-mono-tech text-[10px] text-slate-300 mb-1">
+                4. XAI GROK API KEY
               </label>
               <input
                 type="password"
@@ -309,7 +369,7 @@ export function AiSettingsModal({
 
             <div>
               <label className="block font-mono-tech text-[10px] text-slate-300 mb-1">
-                4. CUSTOM OPENAI-COMPATIBLE API KEY
+                4. VIKEY / CUSTOM API KEY #1
               </label>
               <input
                 type="password"
@@ -317,7 +377,37 @@ export function AiSettingsModal({
                 onChange={(e) =>
                   onChangeByok({ ...byok, customApiKey: e.target.value })
                 }
-                placeholder="sk-... (for openai/gpt-6-luna)"
+                placeholder="sk-... (Vikey #1 · openai/gpt-6-luna)"
+                className="w-full console-well rounded px-2.5 py-1.5 font-mono-tech text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-sky-400"
+              />
+            </div>
+
+            <div>
+              <label className="block font-mono-tech text-[10px] text-slate-300 mb-1">
+                5. VIKEY / CUSTOM API KEY #2 (FAILOVER)
+              </label>
+              <input
+                type="password"
+                value={byok.custom2ApiKey || ""}
+                onChange={(e) =>
+                  onChangeByok({ ...byok, custom2ApiKey: e.target.value })
+                }
+                placeholder="sk-... (Vikey #2 · inherits same URL/model)"
+                className="w-full console-well rounded px-2.5 py-1.5 font-mono-tech text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-sky-400"
+              />
+            </div>
+
+            <div>
+              <label className="block font-mono-tech text-[10px] text-slate-300 mb-1">
+                6. POWERTOKENS API KEY (DEEPSEEK V4.1 FLASH)
+              </label>
+              <input
+                type="password"
+                value={byok.powertokensApiKey || ""}
+                onChange={(e) =>
+                  onChangeByok({ ...byok, powertokensApiKey: e.target.value })
+                }
+                placeholder="sk-... (https://api.powertokens.ai/v1)"
                 className="w-full console-well rounded px-2.5 py-1.5 font-mono-tech text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-sky-400"
               />
             </div>
@@ -332,7 +422,7 @@ export function AiSettingsModal({
                 onChange={(e) =>
                   onChangeByok({ ...byok, customBaseUrl: e.target.value })
                 }
-                placeholder="https://openrouter.ai/api/v1"
+                placeholder="https://api.vikey.ai/v1"
                 className="w-full console-well rounded px-2.5 py-1.5 font-mono-tech text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-sky-400"
               />
             </div>

@@ -33,7 +33,15 @@ import {
   type FacialCalibration,
 } from "@/lib/lofi-accessories-3d";
 import {
+  buildCleanCompanionClips,
+  type ExpressiveBoneName,
+  type ExpressiveBoneRig,
+} from "@/lib/lofi-animations";
+import { yetiVoice } from "@/lib/yeti-voice-audio";
+import { DEFAULT_LANGUAGE, UI_STRINGS, type AppLanguage } from "@/lib/i18n";
+import {
   Camera,
+  Menu,
   MessageSquare,
   RotateCcw,
   Sparkles,
@@ -62,15 +70,19 @@ interface LofiStage3DProps {
   speed: number;
   intelligence: number;
   mood: LofiMood;
+  isThinking?: boolean;
   walrusReady?: boolean;
   suiReady?: boolean;
+  language?: AppLanguage;
+  starterMenuOpen?: boolean;
+  onToggleStarterMenu?: () => void;
 }
 
 const CAMERA_PRESETS: Record<
   CameraAnglePreset,
   { pos: [number, number, number]; target: [number, number, number]; fov: number }
 > = {
-  "hero-front": { pos: [0, 1.3, 3.58], target: [0, 0.9, 0], fov: 35 },
+  "hero-front": { pos: [0, 1.24, 3.45], target: [0, 0.90, 0], fov: 35 },
   "closeup-face": { pos: [0.14, 1.48, 1.72], target: [0, 1.39, 0], fov: 30 },
   "low-hero": { pos: [-0.82, 0.74, 2.82], target: [0, 1.0, 0], fov: 36 },
   "three-quarter": { pos: [1.62, 1.28, 2.88], target: [0, 0.92, 0], fov: 34 },
@@ -79,8 +91,9 @@ const CAMERA_PRESETS: Record<
 const BACKDROP_THEMES: Record<
   StageBackdropTheme,
   {
-    bgTop: string;
-    bgBottom: string;
+    imageUrl: string;
+    fallbackTop: string;
+    fallbackBottom: string;
     fogColor: number;
     keyColor: number;
     keyIntensity: number;
@@ -89,89 +102,144 @@ const BACKDROP_THEMES: Record<
     fillColor: number;
     fillIntensity: number;
     ledHex: number;
+    underHex: number;
   }
 > = {
   "glacier-night": {
-    bgTop: "#091326",
-    bgBottom: "#172d4d",
-    fogColor: 0x0c182d,
-    keyColor: 0xfff4e6,
-    keyIntensity: 2.15,
-    rimColor: 0x4cc9f0,
-    rimIntensity: 2.25,
-    fillColor: 0xfb923c,
+    imageUrl: "/backdrops/glacier_night.jpg",
+    fallbackTop: "#061024",
+    fallbackBottom: "#17345e",
+    fogColor: 0x0b1a34,
+    keyColor: 0xfff5e8,
+    keyIntensity: 2.25,
+    rimColor: 0x67d4ff,
+    rimIntensity: 2.35,
+    fillColor: 0xfdba74,
     fillIntensity: 0.62,
-    ledHex: 0x4cc9f0,
+    ledHex: 0x38bdf8,
+    underHex: 0x7dd3fc,
   },
   "aurora-peak": {
-    bgTop: "#061b26",
-    bgBottom: "#123b50",
-    fogColor: 0x08212e,
-    keyColor: 0xf4fffb,
-    keyIntensity: 2.05,
-    rimColor: 0x2dd4bf,
-    rimIntensity: 2.35,
+    imageUrl: "/backdrops/aurora_peak.jpg",
+    fallbackTop: "#041620",
+    fallbackBottom: "#0f424f",
+    fogColor: 0x08222d,
+    keyColor: 0xf4fffc,
+    keyIntensity: 2.15,
+    rimColor: 0x34f5c5,
+    rimIntensity: 2.55,
     fillColor: 0x38bdf8,
     fillIntensity: 0.72,
     ledHex: 0x2dd4bf,
+    underHex: 0x5eead4,
   },
   "sui-vault": {
-    bgTop: "#071328",
-    bgBottom: "#0f2c59",
-    fogColor: 0x091933,
+    imageUrl: "/backdrops/sui_vault.jpg",
+    fallbackTop: "#050f28",
+    fallbackBottom: "#123878",
+    fogColor: 0x091b3d,
     keyColor: 0xf2f8ff,
-    keyIntensity: 2.1,
-    rimColor: 0x60a5fa,
-    rimIntensity: 2.5,
-    fillColor: 0xf97316,
-    fillIntensity: 0.65,
-    ledHex: 0x60a5fa,
+    keyIntensity: 2.2,
+    rimColor: 0x5aa9ff,
+    rimIntensity: 2.6,
+    fillColor: 0x93c5fd,
+    fillIntensity: 0.68,
+    ledHex: 0x4da2ff,
+    underHex: 0x60a5fa,
   },
   "cryo-sunset": {
-    bgTop: "#1c1224",
-    bgBottom: "#3a1e33",
-    fogColor: 0x23152a,
-    keyColor: 0xffdfba,
-    keyIntensity: 2.3,
+    imageUrl: "/backdrops/cryo_sunset.jpg",
+    fallbackTop: "#1a0e29",
+    fallbackBottom: "#5c2a40",
+    fogColor: 0x26152f,
+    keyColor: 0xffe0ba,
+    keyIntensity: 2.4,
     rimColor: 0xfb923c,
-    rimIntensity: 2.15,
-    fillColor: 0x4cc9f0,
-    fillIntensity: 0.7,
+    rimIntensity: 2.5,
+    fillColor: 0x60a5fa,
+    fillIntensity: 0.68,
     ledHex: 0xfb923c,
+    underHex: 0xfdba74,
   },
 };
 
-function createStudioBackdropTexture(
-  topHex: string,
-  bottomHex: string
-): THREE.CanvasTexture {
+function createSoftFallbackBackdrop(topHex: string, bottomHex: string): THREE.CanvasTexture {
   const c = document.createElement("canvas");
-  c.width = 512;
-  c.height = 512;
+  c.width = 64;
+  c.height = 256;
   const ctx = c.getContext("2d")!;
-  const grad = ctx.createLinearGradient(0, 0, 0, 512);
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
   grad.addColorStop(0, topHex);
-  grad.addColorStop(0.65, bottomHex);
-  grad.addColorStop(1, "#070c16");
+  grad.addColorStop(1, bottomHex);
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
+  ctx.fillRect(0, 0, 64, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
-  const glow = ctx.createRadialGradient(256, 220, 15, 256, 220, 235);
-  glow.addColorStop(0, "rgba(125, 211, 252, 0.22)");
-  glow.addColorStop(0.55, "rgba(56, 189, 248, 0.06)");
-  glow.addColorStop(1, "rgba(0, 0, 0, 0)");
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, 512, 512);
-
-  ctx.strokeStyle = "rgba(148, 197, 255, 0.045)";
-  ctx.lineWidth = 1;
-  for (let y = 32; y < 512; y += 32) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(512, y);
-    ctx.stroke();
+/**
+ * Generates a subtle tactile micro-frost grain bump/roughness map for the collector snow deck
+ * so studio rim lights shimmer cleanly across packed snow instead of looking like flat plastic.
+ */
+function createFrostMicroTexture(): THREE.CanvasTexture {
+  const S = 512;
+  const c = document.createElement("canvas");
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext("2d")!;
+  const img = ctx.createImageData(S, S);
+  const d = img.data;
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let i = 0; i < S * S; i++) {
+    const v = 175 + Math.floor(rand() * 80);
+    d[i * 4] = v;
+    d[i * 4 + 1] = v;
+    d[i * 4 + 2] = v;
+    d[i * 4 + 3] = 255;
   }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  return tex;
+}
 
+/**
+ * Soft radial contact shadow decal right beneath both Yeti boots for museum-grade grounding.
+ */
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const S = 256;
+  const c = document.createElement("canvas");
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext("2d")!;
+  const grad = ctx.createRadialGradient(S / 2, S / 2, 14, S / 2, S / 2, S * 0.48);
+  grad.addColorStop(0, "rgba(8, 22, 46, 0.48)");
+  grad.addColorStop(0.45, "rgba(10, 28, 56, 0.24)");
+  grad.addColorStop(1, "rgba(10, 28, 56, 0.0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, S, S);
+  const tex = new THREE.CanvasTexture(c);
+  return tex;
+}
+
+function createSoftSnowParticleTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext("2d")!;
+  const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, "rgba(255, 255, 255, 0.96)");
+  grad.addColorStop(0.35, "rgba(218, 242, 255, 0.62)");
+  grad.addColorStop(1, "rgba(186, 230, 253, 0.0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -224,36 +292,40 @@ function attachCalibratedFacialRig(
     let dyPuck = 0;
     let dzPuck = 0;
 
-    // Gentle sculpted clay lip bounce strictly around each model's verified lip seam (ZERO chin melt!)
+    // Full-width chunky Lofi Yeti clay jaw & wide blue lip hinge (stretches across full wide Yeti mouth!)
     if (
       x > cal.lipFrontStart &&
       y > cal.lipMinY &&
       y < cal.lipMaxY &&
-      Math.abs(z) < 0.064
+      Math.abs(z) < 0.072
     ) {
       const frontMask = smoothstep(cal.lipFrontStart, cal.lipFrontFull, x);
-      const widthMask = 1 - smoothstep(0.032, 0.058, Math.abs(z));
+      // Wide cartoon Yeti width mask matching Lofi's iconic wide lips (-0.062..+0.062)
+      const widthMask = 1 - smoothstep(0.048, 0.069, Math.abs(z));
 
       if (y <= cal.lipSeamY) {
+        // Chunky lower blue lip & soft clay chin drop together cleanly (no thin human lip pinch!)
         const lowerBell =
-          smoothstep(cal.lipMinY + 0.002, cal.lipSeamY - 0.012, y) *
-          (1 - smoothstep(cal.lipSeamY - 0.003, cal.lipSeamY + 0.001, y));
-        dyOpen = -lowerBell * 0.0102 * widthMask * frontMask;
-        dxOpen = -lowerBell * 0.0018 * widthMask * frontMask;
+          smoothstep(cal.lipMinY, cal.lipSeamY - 0.015, y) *
+          (1 - smoothstep(cal.lipSeamY - 0.002, cal.lipSeamY + 0.001, y));
+        dyOpen = -lowerBell * 0.0135 * widthMask * frontMask;
+        dxOpen = -lowerBell * 0.0014 * widthMask * frontMask;
       } else {
+        // Subtle upper blue clay lip lift
         const upperBell =
           smoothstep(cal.lipSeamY, cal.lipSeamY + 0.005, y) *
-          (1 - smoothstep(cal.lipMaxY - 0.008, cal.lipMaxY, y));
-        dyOpen = upperBell * 0.004 * widthMask * frontMask;
-        dxOpen = upperBell * 0.0016 * widthMask * frontMask;
+          (1 - smoothstep(cal.lipMaxY - 0.009, cal.lipMaxY, y));
+        dyOpen = upperBell * 0.0042 * widthMask * frontMask;
+        dxOpen = upperBell * 0.0012 * widthMask * frontMask;
       }
 
+      // Gentle wide cartoon smile/ooh stretch along corners
       const lipBand =
-        smoothstep(cal.lipSeamY - 0.02, cal.lipSeamY - 0.008, y) *
+        smoothstep(cal.lipSeamY - 0.022, cal.lipSeamY - 0.008, y) *
         (1 - smoothstep(cal.lipSeamY + 0.008, cal.lipMaxY, y));
       const puckMask = lipBand * frontMask * widthMask;
-      dxPuck = 0.0048 * puckMask;
-      dzPuck = -z * 0.12 * puckMask;
+      dxPuck = 0.0032 * puckMask;
+      dzPuck = -z * 0.075 * puckMask;
     }
 
     openArr[i * 3] = x + dxOpen;
@@ -330,8 +402,8 @@ function attachCalibratedFacialRig(
             float sat = maxC - minC;
             float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
 
-            float isWhite = smoothstep(0.30, 0.48, lum) * (1.0 - smoothstep(0.11, 0.23, sat));
-            float isDarkPupil = 1.0 - smoothstep(0.06, 0.18, lum);
+            float isWhite = smoothstep(0.34, 0.50, lum) * (1.0 - smoothstep(0.10, 0.20, sat));
+            float isDarkPupil = 1.0 - smoothstep(0.05, 0.15, lum);
             float eyeMask = clamp(max(isWhite, isDarkPupil), 0.0, 1.0);
 
             if (eyeMask > 0.01) {
@@ -368,38 +440,52 @@ function attachCalibratedFacialRig(
             }
           }
 
-          // === 2. PIXEL-SHARP SCULPTED CLAY MOUTH OPENING (ZERO MELT!) ===
-          if (uMouthOpen > 0.02 && vBindPos.x > ${lipMinX} && vBindPos.y > ${lipMinY} && vBindPos.y < ${lipMaxY} && abs(vBindPos.z) < 0.058) {
-            float zNorm = vBindPos.z / 0.046;
-            float seamY = ${lipSeamY} + 0.0014 * zNorm * zNorm;
+          // === 2. WIDE CARTOON LOFI YETI CLAY MOUTH (MATCHES ICONIC WIDE BLUE LIPS!) ===
+          if (uMouthOpen > 0.02 && vBindPos.x > ${lipMinX} && vBindPos.y > ${lipMinY} && vBindPos.y < ${lipMaxY} && abs(vBindPos.z) < 0.068) {
+            // Follow Lofi's exact wide horizontal cartoon lip crease corner-to-corner
+            float zNorm = vBindPos.z / 0.056;
+            float seamY = ${lipSeamY} + 0.0024 * zNorm * zNorm;
 
-            float halfW = mix(0.022, 0.041, uMouthWidth) * (0.45 + 0.55 * smoothstep(0.02, 0.45, uMouthOpen));
-            float halfH = 0.0012 + uMouthOpen * 0.0102;
+            // Wide chunky cartoon Yeti mouth spanning almost the full sculpted blue lips (NOT a tiny human oval!)
+            float halfW = mix(0.046, 0.056, uMouthWidth) * (0.82 + 0.18 * smoothstep(0.02, 0.45, uMouthOpen));
+            float halfH = 0.0014 + uMouthOpen * 0.0098;
 
-            vec2 md = vec2(abs(vBindPos.z) / max(0.005, halfW), (vBindPos.y - seamY) / max(0.0015, halfH));
-            float archOffset = (1.0 - clamp(md.x * md.x, 0.0, 1.0)) * 0.0012 * uMouthOpen;
-            md.y = (vBindPos.y - (seamY - archOffset)) / max(0.0015, halfH);
-            float mDist = length(md);
+            // Centered tightly on Lofi's exact sculpted lip groove so both chunky blue clay lips stay fully intact
+            float xNorm = abs(vBindPos.z) / max(0.008, halfW);
+            float mouthCenterY = seamY - halfH * 0.10;
+            float yNorm = (vBindPos.y - mouthCenterY) / max(0.0012, halfH);
 
-            float insideMouth = 1.0 - smoothstep(0.86, 1.0, mDist);
-            float lipBevel = (1.0 - smoothstep(0.95, 1.18, mDist)) * (1.0 - insideMouth);
+            // Wide superellipse (x^3.4 + y^2.0) keeps full cartoon width across Lofi's big blue lips & rounds neatly at corners
+            float seDist = pow(pow(xNorm, 3.4) + pow(abs(yNorm), 2.0), 0.45);
 
-            vec3 cavityCol = vec3(0.032, 0.014, 0.026);
-            float tongueMask = (1.0 - smoothstep(0.55, 0.85, length(vec2(md.x * 1.15, (md.y + 0.62) * 1.45)))) * smoothstep(0.35, 0.85, uMouthOpen);
-            vec3 innerCol = mix(cavityCol, vec3(0.30, 0.075, 0.105), tongueMask * 0.85);
-            innerCol *= mix(0.55, 1.0, smoothstep(0.85, 0.15, md.y));
+            float insideMouth = 1.0 - smoothstep(0.88, 1.0, seDist);
+            float lipBevel = (1.0 - smoothstep(0.94, 1.16, seDist)) * (1.0 - insideMouth);
 
-            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.52, lipBevel * smoothstep(0.02, 0.25, uMouthOpen));
+            // Deep linear-space navy-indigo cavity so bright 3-point studio lighting renders a true recessed cartoon interior
+            vec3 deepCavity = vec3(0.006, 0.011, 0.032);
+            vec3 midCavity = vec3(0.018, 0.032, 0.072);
+            vec3 innerCol = mix(midCavity, deepCavity, smoothstep(-0.6, 0.85, yNorm));
+
+            // Subtle rounded cartoon white Yeti upper tooth bar peeking only on wide open vowels
+            float toothMask = smoothstep(0.42, 0.64, yNorm) * (1.0 - smoothstep(0.64, 0.82, xNorm)) * smoothstep(0.46, 0.72, uMouthOpen);
+            vec3 cartoonTeeth = vec3(0.74, 0.80, 0.88);
+            innerCol = mix(innerCol, cartoonTeeth, toothMask * 0.88);
+
+            // Crisp sculpted blue-clay lip rim shadow framing the separated chunky Yeti lips
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.46, lipBevel * smoothstep(0.02, 0.22, uMouthOpen));
             diffuseColor.rgb = mix(diffuseColor.rgb, innerCol, insideMouth);
           }`
         );
     };
-    m.customProgramCacheKey = () => `mylofi-facial-sdf-${cacheKey}`;
+    m.customProgramCacheKey = () => `mylofi-facial-yeti-v3-${cacheKey}`;
     m.needsUpdate = true;
   });
 
   return true;
 }
+
+// Feature flag: keep Neural TTS code intact but muted/hidden until core polish is complete
+const VOICE_FEATURE_ENABLED = false;
 
 const ANIM_LABELS: Array<{ id: LofiAnimationClip; label: string; keyHint: string }> = [
   { id: "idle", label: "IDLE", keyHint: "01" },
@@ -422,11 +508,16 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       speed,
       intelligence,
       mood,
+      isThinking = false,
       walrusReady,
       suiReady,
+      language = DEFAULT_LANGUAGE,
+      starterMenuOpen = false,
+      onToggleStarterMenu,
     },
     ref
   ) {
+    const t = UI_STRINGS[language];
     const mountRef = useRef<HTMLDivElement | null>(null);
     const [loadingProgress, setLoadingProgress] = useState(0);
     const [modelReady, setModelReady] = useState(false);
@@ -436,7 +527,7 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
     const [backdropTheme, setBackdropThemeState] =
       useState<StageBackdropTheme>("glacier-night");
     const [isSpeaking, setIsSpeaking] = useState(false);
-    const [voiceEnabled, setVoiceEnabled] = useState(false);
+    const [voiceEnabled, setVoiceEnabled] = useState(VOICE_FEATURE_ENABLED);
     const [spokenLine, setSpokenLine] = useState<string>("");
 
     const sceneRef = useRef<THREE.Scene | null>(null);
@@ -454,6 +545,15 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       orbitRoot: THREE.Group;
     } | null>(null);
     const lofiMeshRef = useRef<THREE.SkinnedMesh | null>(null);
+    const expressiveRigRef = useRef<ExpressiveBoneRig>({});
+    const isThinkingRef = useRef(false);
+    isThinkingRef.current = isThinking;
+    const expressiveBlendRef = useRef({
+      think: 0,
+      talk: 0,
+      talkEnergy: 0,
+      phase: 0,
+    });
 
     const facialUniformsRef = useRef<FacialUniforms>({
       uMouthOpen: { value: 0 },
@@ -471,25 +571,40 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
     const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
     const rimLightRef = useRef<THREE.DirectionalLight | null>(null);
     const fillLightRef = useRef<THREE.PointLight | null>(null);
+    const underLightRef = useRef<THREE.PointLight | null>(null);
     const ledMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
-    const bgTexRef = useRef<THREE.CanvasTexture | null>(null);
+    const bgTexCacheRef = useRef<Partial<Record<StageBackdropTheme, THREE.Texture>>>({});
+    const activeThemeRef = useRef<StageBackdropTheme>("glacier-night");
+    const archetypeRef = useRef<StarterArchetypeId>(archetype);
+    archetypeRef.current = archetype;
     const burstEnergyRef = useRef(0);
     const previewCosmeticRef = useRef<CosmeticId>(previewCosmetic);
     previewCosmeticRef.current = previewCosmetic;
 
     const speechStateRef = useRef<{
       active: boolean;
+      audioDriven: boolean;
       elapsed: number;
       duration: number;
       syllables: Array<{ open: number; pucker: number }>;
     }>({
       active: false,
+      audioDriven: false,
       elapsed: 0,
       duration: 0,
       syllables: [],
     });
-    const voiceEnabledRef = useRef(false);
-    voiceEnabledRef.current = voiceEnabled;
+    const voiceEnabledRef = useRef(VOICE_FEATURE_ENABLED);
+    voiceEnabledRef.current = VOICE_FEATURE_ENABLED && voiceEnabled;
+
+    useEffect(() => {
+      if (!VOICE_FEATURE_ENABLED) {
+        yetiVoice.setEnabled(false);
+        return;
+      }
+      yetiVoice.bindGlobalUnlock();
+      yetiVoice.setEnabled(voiceEnabled);
+    }, [voiceEnabled]);
 
     const starter = getStarterById(archetype);
     const activeCosmeticDef = getCosmeticById(previewCosmetic);
@@ -501,53 +616,74 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       const syllables = tokens.slice(0, 48).map((tok) => {
         const lower = tok.toLowerCase();
         if (/[ou]/.test(lower)) return { open: 0.62, pucker: 0.85 };
-        if (/[aei]/.test(lower)) return { open: 0.92, pucker: 0.15 };
+        if (/[aei]/.test(lower)) return { open: 0.88, pucker: 0.16 };
         if (/[pbmfv]/.test(lower)) return { open: 0.08, pucker: 0.3 };
         return { open: 0.42, pucker: 0.25 };
       });
-      const duration = Math.max(2.0, Math.min(8.5, syllables.length * 0.145));
+      const fallbackDuration = Math.max(1.8, Math.min(7.5, syllables.length * 0.145));
+      const shouldAudio =
+        VOICE_FEATURE_ENABLED &&
+        (forceAudio !== undefined ? forceAudio : voiceEnabledRef.current);
+
       speechStateRef.current = {
         active: true,
+        audioDriven: false,
         elapsed: 0,
-        duration,
+        duration: fallbackDuration,
         syllables,
       };
       setSpokenLine(clean);
       setIsSpeaking(true);
 
-      const shouldAudio =
-        forceAudio !== undefined ? forceAudio : voiceEnabledRef.current;
-      if (
-        shouldAudio &&
-        typeof window !== "undefined" &&
-        "speechSynthesis" in window
-      ) {
-        try {
-          window.speechSynthesis.cancel();
-          const utter = new SpeechSynthesisUtterance(clean);
-          utter.rate = 0.97;
-          utter.pitch = 0.84;
-          utter.onend = () => {
+      if (shouldAudio) {
+        yetiVoice.speak({
+          text: clean,
+          archetype: archetypeRef.current,
+          onAudioStart: (audioDur) => {
+            speechStateRef.current.active = true;
+            speechStateRef.current.audioDriven = true;
+            speechStateRef.current.elapsed = 0;
+            speechStateRef.current.duration = Math.max(0.8, audioDur + 0.15);
+            setIsSpeaking(true);
+          },
+          onAudioEnd: () => {
             speechStateRef.current.active = false;
+            speechStateRef.current.audioDriven = false;
             setIsSpeaking(false);
-          };
-          window.speechSynthesis.speak(utter);
-        } catch {
-          // keep visual lip-sync running
-        }
+          },
+        });
       }
     };
 
     const applyBackdropTheme = (theme: StageBackdropTheme) => {
       setBackdropThemeState(theme);
+      activeThemeRef.current = theme;
       const scene = sceneRef.current;
       if (!scene) return;
       const cfg = BACKDROP_THEMES[theme];
-      const nextTex = createStudioBackdropTexture(cfg.bgTop, cfg.bgBottom);
-      if (bgTexRef.current) bgTexRef.current.dispose();
-      bgTexRef.current = nextTex;
-      scene.background = nextTex;
-      scene.fog = new THREE.FogExp2(cfg.fogColor, 0.064);
+      scene.fog = new THREE.FogExp2(cfg.fogColor, 0.042);
+
+      // Apply cached Pixar backdrop immediately or load cleanly from /backdrops/
+      const cached = bgTexCacheRef.current[theme];
+      if (cached) {
+        scene.background = cached;
+      } else {
+        scene.background = createSoftFallbackBackdrop(
+          cfg.fallbackTop,
+          cfg.fallbackBottom
+        );
+        const texLoader = new THREE.TextureLoader();
+        texLoader.load(cfg.imageUrl, (loadedTex) => {
+          loadedTex.colorSpace = THREE.SRGBColorSpace;
+          loadedTex.minFilter = THREE.LinearMipmapLinearFilter;
+          loadedTex.magFilter = THREE.LinearFilter;
+          loadedTex.generateMipmaps = true;
+          bgTexCacheRef.current[theme] = loadedTex;
+          if (sceneRef.current && activeThemeRef.current === theme) {
+            sceneRef.current.background = loadedTex;
+          }
+        });
+      }
 
       if (keyLightRef.current) {
         keyLightRef.current.color.setHex(cfg.keyColor);
@@ -560,6 +696,9 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       if (fillLightRef.current) {
         fillLightRef.current.color.setHex(cfg.fillColor);
         fillLightRef.current.intensity = cfg.fillIntensity;
+      }
+      if (underLightRef.current) {
+        underLightRef.current.color.setHex(cfg.underHex);
       }
       if (ledMatRef.current) {
         ledMatRef.current.emissive.setHex(cfg.ledHex);
@@ -584,18 +723,33 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       activeAnimNameRef.current = clip;
       const nextAction = actionsRef.current[clip];
       if (!nextAction) return;
+
+      // Jump is a clean one-shot joyful hop (returns gently to idle instead of looping wildly!)
+      if (clip === "jump") {
+        nextAction.setLoop(THREE.LoopOnce, 1);
+        nextAction.clampWhenFinished = true;
+      } else {
+        nextAction.setLoop(THREE.LoopRepeat, Infinity);
+        nextAction.clampWhenFinished = false;
+      }
+
       if (currentActionRef.current && currentActionRef.current !== nextAction) {
         nextAction.reset();
         nextAction.enabled = true;
         nextAction.setEffectiveWeight(1);
         nextAction.setEffectiveTimeScale(1);
         nextAction.play();
-        currentActionRef.current.crossFadeTo(nextAction, 0.3, false);
+        currentActionRef.current.crossFadeTo(nextAction, 0.32, false);
         currentActionRef.current = nextAction;
-      } else if (!currentActionRef.current) {
-        nextAction.reset().play();
+      } else if (!currentActionRef.current || clip === "jump") {
+        nextAction.reset();
+        nextAction.enabled = true;
+        nextAction.setEffectiveWeight(1);
+        nextAction.setEffectiveTimeScale(1);
+        nextAction.play();
         currentActionRef.current = nextAction;
       }
+
       if (burst) {
         burstEnergyRef.current = 1.0;
       }
@@ -629,9 +783,12 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       },
     }));
 
-    // Sync animation changes
+    // Sync animation changes (only if not already active to avoid double-triggering SFX/resets)
     useEffect(() => {
-      if (modelReady) {
+      if (
+        modelReady &&
+        currentActionRef.current !== actionsRef.current[activeAnimation]
+      ) {
         switchAnimation(activeAnimation);
       }
     }, [activeAnimation, modelReady]);
@@ -648,8 +805,8 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       const container = mountRef.current;
       if (!container) return;
 
-      const width = Math.max(300, container.clientWidth);
-      const height = Math.max(340, container.clientHeight);
+      const width = Math.max(260, container.clientWidth);
+      const height = Math.max(160, container.clientHeight);
 
       const scene = new THREE.Scene();
       sceneRef.current = scene;
@@ -704,136 +861,143 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       scene.add(rimLight);
       rimLightRef.current = rimLight;
 
-      const fillLight = new THREE.PointLight(0xfb923c, 0.62, 7.5);
+      const fillLight = new THREE.PointLight(0xfb923c, 0.68, 7.5);
       fillLight.position.set(1.6, 0.9, 2.0);
       scene.add(fillLight);
       fillLightRef.current = fillLight;
 
-      // === Physical Arctic Diorama Pedestal ===
+      // Soft icy under-bounce light reflecting up from the showcase deck
+      const underLight = new THREE.PointLight(0x7dd3fc, 0.52, 4.2);
+      underLight.position.set(0, 0.14, 0.95);
+      scene.add(underLight);
+      underLightRef.current = underLight;
+
+      // === Museum-Grade High-Poly Collector Showcase Plinth (Zero Crude Primitives) ===
       const pedestalGroup = new THREE.Group();
       scene.add(pedestalGroup);
 
-      const steelMat = new THREE.MeshStandardMaterial({
-        color: 0x192538,
-        metalness: 0.76,
-        roughness: 0.34,
+      // 1. Sleek Low-Profile Frosted Collector Turntable Plinth (96-segment machined Lathe)
+      const baseProfile = [
+        new THREE.Vector2(0.0, -0.145),
+        new THREE.Vector2(0.96, -0.145),
+        new THREE.Vector2(0.98, -0.125),
+        new THREE.Vector2(0.95, -0.075),
+        new THREE.Vector2(0.91, -0.062),
+        new THREE.Vector2(0.93, -0.028),
+        new THREE.Vector2(0.88, -0.018),
+        new THREE.Vector2(0.0, -0.018),
+      ];
+      const baseLatheGeo = new THREE.LatheGeometry(baseProfile, 96);
+      const baseObsidianMat = new THREE.MeshPhysicalMaterial({
+        color: 0x16263f,
+        metalness: 0.65,
+        roughness: 0.22,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.16,
       });
-      const outerRing = new THREE.Mesh(
-        new THREE.CylinderGeometry(1.18, 1.32, 0.22, 48),
-        steelMat
-      );
-      outerRing.position.y = -0.13;
-      outerRing.receiveShadow = true;
-      pedestalGroup.add(outerRing);
+      const plinthBase = new THREE.Mesh(baseLatheGeo, baseObsidianMat);
+      plinthBase.receiveShadow = true;
+      pedestalGroup.add(plinthBase);
 
-      const lipRing = new THREE.Mesh(
-        new THREE.TorusGeometry(1.16, 0.028, 12, 64),
-        new THREE.MeshStandardMaterial({
-          color: 0x3b5375,
-          metalness: 0.85,
-          roughness: 0.25,
-        })
-      );
-      lipRing.rotation.x = Math.PI / 2;
-      lipRing.position.y = -0.02;
-      pedestalGroup.add(lipRing);
-
+      // 2. Precision Recessed Diffused Light Halo Ring
       const ledMat = new THREE.MeshStandardMaterial({
-        color: 0x4cc9f0,
-        emissive: 0x4cc9f0,
+        color: 0x38bdf8,
+        emissive: 0x38bdf8,
         emissiveIntensity: 1.5,
-        roughness: 0.2,
+        roughness: 0.18,
       });
       ledMatRef.current = ledMat;
-      const orangeLedMat = new THREE.MeshStandardMaterial({
-        color: 0xf97316,
-        emissive: 0xf97316,
-        emissiveIntensity: 1.35,
-        roughness: 0.2,
-      });
-      for (let i = 0; i < 8; i++) {
-        const angle = (i / 8) * Math.PI * 2;
-        const stud = new THREE.Mesh(
-          new THREE.BoxGeometry(0.085, 0.032, 0.045),
-          i % 4 === 0 ? orangeLedMat : ledMat
-        );
-        stud.position.set(
-          Math.cos(angle) * 1.21,
-          -0.09,
-          Math.sin(angle) * 1.21
-        );
-        stud.lookAt(0, -0.09, 0);
-        pedestalGroup.add(stud);
-      }
 
-      const iceSlab = new THREE.Mesh(
-        new THREE.CylinderGeometry(1.06, 1.12, 0.06, 36),
-        new THREE.MeshPhysicalMaterial({
-          color: 0xd9efff,
-          roughness: 0.26,
-          metalness: 0.04,
-          clearcoat: 0.65,
-          clearcoatRoughness: 0.22,
+      const diffuserRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.928, 0.0085, 20, 128),
+        ledMat
+      );
+      diffuserRing.rotation.x = Math.PI / 2;
+      diffuserRing.position.y = -0.068;
+      pedestalGroup.add(diffuserRing);
+
+      // Brushed champagne-silver bezel lip framing the snow deck
+      const trimBezel = new THREE.Mesh(
+        new THREE.TorusGeometry(0.905, 0.011, 20, 128),
+        new THREE.MeshStandardMaterial({
+          color: 0xdbeafe,
+          metalness: 0.88,
+          roughness: 0.16,
         })
       );
-      iceSlab.position.y = -0.03;
-      iceSlab.receiveShadow = true;
-      pedestalGroup.add(iceSlab);
+      trimBezel.rotation.x = Math.PI / 2;
+      trimBezel.position.y = -0.022;
+      pedestalGroup.add(trimBezel);
 
-      const crystalMat = new THREE.MeshPhysicalMaterial({
-        color: 0x7dd3fc,
-        roughness: 0.14,
-        metalness: 0.05,
-        transmission: 0.42,
-        thickness: 0.6,
-        clearcoat: 0.9,
-      });
-      const shardDefs = [
-        { x: -0.92, z: -0.35, h: 0.34, r: 0.1, tilt: 0.22 },
-        { x: -0.8, z: -0.58, h: 0.22, r: 0.075, tilt: -0.18 },
-        { x: 0.9, z: -0.38, h: 0.38, r: 0.11, tilt: -0.25 },
-        { x: 0.78, z: 0.56, h: 0.2, r: 0.07, tilt: 0.2 },
-        { x: -0.85, z: 0.48, h: 0.24, r: 0.08, tilt: -0.15 },
+      // 3. Tactile Micro-Frost Packed Snow Showcase Deck (harmonizes cleanly with Pixar snow)
+      const frostTex = createFrostMicroTexture();
+      const snowDeckProfile = [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.80, 0.0),
+        new THREE.Vector2(0.86, -0.005),
+        new THREE.Vector2(0.895, -0.016),
+        new THREE.Vector2(0.90, -0.024),
+        new THREE.Vector2(0.0, -0.024),
       ];
-      shardDefs.forEach((s, idx) => {
-        const shard = new THREE.Mesh(
-          new THREE.ConeGeometry(s.r, s.h, 5),
-          crystalMat
-        );
-        shard.position.set(s.x, s.h * 0.42 - 0.04, s.z);
-        shard.rotation.set(s.tilt, idx * 1.1, s.tilt * 0.8);
-        shard.castShadow = true;
-        shard.receiveShadow = true;
-        pedestalGroup.add(shard);
+      const snowDeckGeo = new THREE.LatheGeometry(snowDeckProfile, 96);
+      const snowDeckMat = new THREE.MeshPhysicalMaterial({
+        color: 0xecf5fd,
+        roughness: 0.58,
+        metalness: 0.02,
+        bumpMap: frostTex,
+        bumpScale: 0.0035,
+        roughnessMap: frostTex,
+        clearcoat: 0.3,
+        clearcoatRoughness: 0.42,
       });
+      const snowDeck = new THREE.Mesh(snowDeckGeo, snowDeckMat);
+      snowDeck.receiveShadow = true;
+      pedestalGroup.add(snowDeck);
+
+      // 4. Soft Grounded Ambient Occlusion Contact Shadow right beneath both sneakers
+      const contactShadowTex = createContactShadowTexture();
+      const contactShadow = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.96, 0.96),
+        new THREE.MeshBasicMaterial({
+          map: contactShadowTex,
+          transparent: true,
+          depthWrite: false,
+        })
+      );
+      contactShadow.rotation.x = -Math.PI / 2;
+      contactShadow.position.y = 0.0025;
+      pedestalGroup.add(contactShadow);
 
       const floor = new THREE.Mesh(
-        new THREE.CircleGeometry(6, 48),
-        new THREE.ShadowMaterial({ opacity: 0.38 })
+        new THREE.CircleGeometry(6, 64),
+        new THREE.ShadowMaterial({ opacity: 0.28 })
       );
       floor.rotation.x = -Math.PI / 2;
-      floor.position.y = -0.24;
+      floor.position.y = -0.148;
       floor.receiveShadow = true;
       scene.add(floor);
 
-      // Drifting Frost Motes
-      const snowCount = 90;
+      // 5. Delicate Cinematic Bokeh Snowflakes (subtle & atmospheric, never noisy)
+      const snowCount = 64;
       const snowPos = new Float32Array(snowCount * 3);
       const snowSpeed = new Float32Array(snowCount);
       for (let i = 0; i < snowCount; i++) {
         snowPos[i * 3] = (Math.random() - 0.5) * 4.8;
         snowPos[i * 3 + 1] = Math.random() * 3.4;
-        snowPos[i * 3 + 2] = (Math.random() - 0.5) * 4.2;
-        snowSpeed[i] = 0.16 + Math.random() * 0.24;
+        snowPos[i * 3 + 2] = (Math.random() - 0.5) * 3.8;
+        snowSpeed[i] = 0.11 + Math.random() * 0.17;
       }
       const snowGeo = new THREE.BufferGeometry();
       snowGeo.setAttribute("position", new THREE.BufferAttribute(snowPos, 3));
+      const snowTex = createSoftSnowParticleTexture();
       const snowMat = new THREE.PointsMaterial({
-        color: 0xe0f2fe,
-        size: 0.032,
+        color: 0xf0f9ff,
+        map: snowTex,
+        size: 0.056,
         transparent: true,
-        opacity: 0.65,
+        opacity: 0.68,
         depthWrite: false,
+        blending: THREE.AdditiveBlending,
       });
       const snowPoints = new THREE.Points(snowGeo, snowMat);
       scene.add(snowPoints);
@@ -855,7 +1019,7 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       const ro = new ResizeObserver((entries) => {
         for (const entry of entries) {
           const w = Math.max(260, entry.contentRect.width);
-          const h = Math.max(300, entry.contentRect.height);
+          const h = Math.max(160, entry.contentRect.height);
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
           renderer.setSize(w, h);
@@ -864,11 +1028,52 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       ro.observe(container);
 
       const clock = new THREE.Clock();
+      const exprEuler = new THREE.Euler();
+      const exprDeltaQ = new THREE.Quaternion();
+      const exprStepQ = new THREE.Quaternion();
+      const applyExpressiveAdditive = (
+        rig: ExpressiveBoneRig,
+        name: ExpressiveBoneName,
+        rx: number,
+        ry: number,
+        rz: number
+      ) => {
+        const entry = rig[name];
+        if (!entry) return;
+        if (Math.abs(rx) + Math.abs(ry) + Math.abs(rz) < 0.0001) return;
+        if (!entry.hasApplied) {
+          entry.preApplyQuat.copy(entry.bone.quaternion);
+          entry.hasApplied = true;
+        }
+        exprEuler.set(rx, ry, rz, "YXZ");
+        exprDeltaQ.setFromEuler(exprEuler);
+        exprStepQ
+          .copy(entry.parentWorldQuatInv)
+          .multiply(exprDeltaQ)
+          .multiply(entry.parentWorldQuat)
+          .multiply(entry.bone.quaternion)
+          .normalize();
+        entry.bone.quaternion.copy(exprStepQ);
+      };
+
+      const restoreExpressiveBones = (rig: ExpressiveBoneRig) => {
+        for (const entry of Object.values(rig)) {
+          if (entry && entry.hasApplied) {
+            entry.bone.quaternion.copy(entry.preApplyQuat);
+            entry.hasApplied = false;
+          }
+        }
+      };
+
       let rafId = 0;
       const animate = () => {
         rafId = requestAnimationFrame(animate);
         const dt = Math.min(clock.getDelta(), 0.05);
         const tNow = clock.elapsedTime;
+
+        // Always restore any post-mixer additive rotations BEFORE mixer.update(dt)
+        // so un-keyed bones (e.g. hands) can NEVER accumulate rotation across frames!
+        restoreExpressiveBones(expressiveRigRef.current);
 
         if (mixerRef.current) {
           mixerRef.current.update(dt);
@@ -897,7 +1102,15 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
         }
 
         const gs = gazeStateRef.current;
-        if (!gs.pointerActive && tNow >= gs.nextShiftAt) {
+        if (isThinkingRef.current && !gs.pointerActive) {
+          // Curious gentle upward-left glance while Frosty thinks through an answer
+          gs.targetX = -0.45 + Math.sin(tNow * 1.4) * 0.12;
+          gs.targetY = 0.34;
+        } else if (speechStateRef.current.active && !gs.pointerActive) {
+          // Warm eye contact toward the user while answering
+          gs.targetX = Math.sin(tNow * 0.9) * 0.14;
+          gs.targetY = 0.04;
+        } else if (!gs.pointerActive && tNow >= gs.nextShiftAt) {
           const patterns: Array<[number, number]> = [
             [0.0, 0.0],
             [-0.72, 0.05],
@@ -923,8 +1136,15 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
 
           if (sp.active) {
             sp.elapsed += dt;
-            if (sp.elapsed >= sp.duration) {
+            if (sp.audioDriven && yetiVoice.isPlayingAudio()) {
+              // Real-time Neural Voice waveform lip-sync tuned for chunky relaxed Lofi Yeti jaw
+              const amp = yetiVoice.getLiveMouthAmplitude();
+              targetOpen = Math.min(0.76, amp * 0.86);
+              targetPucker = Math.max(0, Math.sin(tNow * 6.5)) * amp * 0.22;
+              targetWidth = 0.72 + 0.24 * amp;
+            } else if (sp.elapsed >= sp.duration) {
               sp.active = false;
+              sp.audioDriven = false;
               setIsSpeaking(false);
             } else {
               const progress = sp.elapsed / sp.duration;
@@ -932,19 +1152,16 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
                 sp.syllables.length - 1,
                 Math.floor(progress * sp.syllables.length)
               );
-              const syl = sp.syllables[idx] || { open: 0.7, pucker: 0.2 };
+              const syl = sp.syllables[idx] || { open: 0.65, pucker: 0.2 };
               const subPhase = (progress * sp.syllables.length) % 1;
               const pulse = Math.sin(subPhase * Math.PI);
-              targetOpen = syl.open * pulse;
-              targetPucker = syl.pucker * pulse;
-              targetWidth = syl.pucker > 0.5 ? 0.32 : 0.86;
+              targetOpen = syl.open * pulse * 0.78;
+              targetPucker = syl.pucker * pulse * 0.55;
+              targetWidth = syl.pucker > 0.5 ? 0.58 : 0.92;
             }
-          } else if (activeAnimNameRef.current === "dance_01") {
-            targetOpen = Math.max(0, Math.sin(tNow * 6.0)) * 0.52;
-            targetWidth = 0.85;
           }
 
-          const lerpK = Math.min(1, dt * 20);
+          const lerpK = Math.min(1, dt * 16);
           lofiMesh.morphTargetInfluences[0] +=
             (targetOpen - lofiMesh.morphTargetInfluences[0]) * lerpK;
           lofiMesh.morphTargetInfluences[1] +=
@@ -953,16 +1170,118 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
           fu.uMouthWidth.value += (targetWidth - fu.uMouthWidth.value) * lerpK;
         }
 
+        // === Subtle Pixar-Grade Conversational Body Language (Thinking + Answering) ===
+        // Runs right after mixer.update(dt) with smooth easing so Frosty feels genuinely alive
+        // when composing and speaking an answer — never stiff and never wild/erratic.
+        const eb = expressiveBlendRef.current;
+        const animNow = activeAnimNameRef.current;
+        const allowFullGestures = animNow === "idle";
+        const allowHeadOnly = animNow === "idle" || animNow === "wave_goodbye_01";
+
+        const wantThink = isThinkingRef.current && allowFullGestures ? 1 : 0;
+        const wantTalk = speechStateRef.current.active && allowHeadOnly ? 1 : 0;
+
+        eb.think += (wantThink - eb.think) * Math.min(1, dt * 4.5);
+        eb.talk += (wantTalk - eb.talk) * Math.min(1, dt * (wantTalk ? 5.5 : 4.0));
+        const liveMouth = Math.max(0, Math.min(1, fu.uMouthOpen.value));
+        const targetTalkEnergy = wantTalk ? Math.max(0.22, liveMouth) : 0;
+        eb.talkEnergy += (targetTalkEnergy - eb.talkEnergy) * Math.min(1, dt * 6.0);
+        eb.talkEnergy = Math.max(0, Math.min(1, eb.talkEnergy));
+
+        // Constant calm conversational tempo (never accelerates with audio spikes!)
+        if (eb.talk > 0.005 || eb.think > 0.005) {
+          eb.phase = (eb.phase + dt * 1.55) % (Math.PI * 200);
+        }
+
+        const rig = expressiveRigRef.current;
+        if (eb.think > 0.005 || eb.talk > 0.005) {
+          const th = eb.think;
+          const tk = eb.talk;
+          const armMask = allowFullGestures ? tk : 0;
+          const e = eb.talkEnergy;
+          const ph = eb.phase;
+
+          // 1. Subtle torso lean-in & calm breathing sway
+          const torsoYaw =
+            th * 0.032 * Math.sin(tNow * 1.2) +
+            armMask * 0.038 * Math.sin(ph * 0.55);
+          const torsoLean = -armMask * (0.028 + 0.018 * e) + th * 0.014;
+          const torsoRoll = th * 0.028 + armMask * 0.022 * Math.sin(ph * 0.7);
+          applyExpressiveAdditive(rig, "Spine01", torsoRoll * 0.45, torsoYaw * 0.45, torsoLean * 0.45);
+          applyExpressiveAdditive(rig, "Spine02", torsoRoll * 0.55, torsoYaw * 0.55, torsoLean * 0.55);
+
+          // 2. Calm Pixar Head Nods & Curious Thinking Tilt
+          const thinkHeadRoll = th * (0.115 + 0.018 * Math.sin(tNow * 1.4));
+          const thinkHeadYaw = th * -0.075;
+          const thinkHeadPitch = th * 0.05;
+
+          const talkHeadRoll = tk * 0.068 * Math.sin(ph * 0.78);
+          const talkHeadYaw = tk * 0.062 * Math.sin(ph * 0.5 + 0.5);
+          const talkHeadNod =
+            -tk * (0.024 + 0.058 * e * (0.5 + 0.5 * Math.sin(ph * 1.45)));
+
+          applyExpressiveAdditive(
+            rig,
+            "NeckTwist01",
+            (thinkHeadRoll + talkHeadRoll) * 0.34,
+            (thinkHeadYaw + talkHeadYaw) * 0.36,
+            (thinkHeadPitch + talkHeadNod) * 0.36
+          );
+          applyExpressiveAdditive(
+            rig,
+            "Head",
+            thinkHeadRoll + talkHeadRoll,
+            thinkHeadYaw + talkHeadYaw,
+            thinkHeadPitch + talkHeadNod
+          );
+
+          // 3. Relaxed, Unhurried Conversational Hand & Forearm Gestures (only during idle!)
+          if (th > 0.005 || armMask > 0.005) {
+            const gestureL = Math.max(0, Math.sin(ph * 0.95)) * (0.45 + 0.55 * e);
+            const gestureR =
+              Math.max(0, Math.sin(ph * 0.95 + Math.PI * 0.85)) *
+              (0.45 + 0.55 * e);
+
+            const lUpperRx = th * 0.09 + armMask * (0.12 + 0.07 * gestureL);
+            const lUpperRz = th * 0.14 + armMask * (0.13 + 0.08 * gestureL);
+            const lForeRx = th * 0.05 + armMask * (0.04 + 0.05 * gestureL);
+            const lForeRz = th * 0.30 + armMask * (0.28 + 0.16 * gestureL);
+            const lHandRx = armMask * 0.07 * Math.sin(ph * 1.3);
+
+            const rUpperRx = -(th * 0.03 + armMask * (0.10 + 0.06 * gestureR));
+            const rUpperRz = th * 0.05 + armMask * (0.10 + 0.07 * gestureR);
+            const rForeRx = -(armMask * (0.03 + 0.04 * gestureR));
+            const rForeRz = th * 0.08 + armMask * (0.24 + 0.13 * gestureR);
+
+            applyExpressiveAdditive(rig, "L_Upperarm", lUpperRx, 0, lUpperRz);
+            applyExpressiveAdditive(rig, "L_Forearm", lForeRx, 0, lForeRz);
+            applyExpressiveAdditive(rig, "L_Hand", lHandRx, 0, armMask * 0.05 * gestureL);
+            applyExpressiveAdditive(rig, "R_Upperarm", rUpperRx, 0, rUpperRz);
+            applyExpressiveAdditive(rig, "R_Forearm", rForeRx, 0, rForeRz);
+          }
+        }
+
+        // Gentle pedestal halo breathing when Frosty is thinking or answering
+        if (ledMatRef.current) {
+          const haloPulse =
+            eb.think > 0.02
+              ? 1.5 + 0.75 * (0.5 + 0.5 * Math.sin(tNow * 5.0)) * eb.think
+              : eb.talk > 0.02
+                ? 1.5 + 0.9 * eb.talkEnergy * eb.talk
+                : 1.5;
+          ledMatRef.current.emissiveIntensity = haloPulse;
+        }
+
         const burst = burstEnergyRef.current;
         if (burst > 0.001) {
           burstEnergyRef.current = Math.max(0, burst - dt * 0.45);
         }
         const posAttr = snowGeo.getAttribute("position") as THREE.BufferAttribute;
         for (let i = 0; i < snowCount; i++) {
-          let y = posAttr.getY(i) - dt * (snowSpeed[i] + burst * 1.4);
-          let x = posAttr.getX(i) + Math.sin(tNow + i) * dt * 0.06;
+          let y = posAttr.getY(i) - dt * (snowSpeed[i] + burst * 1.3);
+          let x = posAttr.getX(i) + Math.sin(tNow * 0.85 + i) * dt * 0.05;
           if (y < -0.1) {
-            y = 3.2;
+            y = 3.3;
             x = (Math.random() - 0.5) * 4.6;
           }
           posAttr.setXYZ(i, x, y, posAttr.getZ(i));
@@ -976,11 +1295,18 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
 
       return () => {
         cancelAnimationFrame(rafId);
+        yetiVoice.stop();
         ro.disconnect();
         controls.dispose();
-        if (bgTexRef.current) bgTexRef.current.dispose();
+        Object.values(bgTexCacheRef.current).forEach((t) => t?.dispose());
+        bgTexCacheRef.current = {};
         envRT.dispose();
         pmrem.dispose();
+        baseLatheGeo.dispose();
+        snowDeckGeo.dispose();
+        frostTex.dispose();
+        contactShadowTex.dispose();
+        snowTex.dispose();
         snowGeo.dispose();
         snowMat.dispose();
         renderer.dispose();
@@ -1009,6 +1335,7 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       actionsRef.current = {};
       currentActionRef.current = null;
       lofiMeshRef.current = null;
+      expressiveRigRef.current = {};
       setModelReady(false);
       setLoadError(null);
       setLoadingProgress(8);
@@ -1074,7 +1401,12 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
           cosmeticRigRef.current = cRig;
           sceneRef.current.add(cRig.orbitRoot);
 
-          // Rotate -90 deg around Y so +X facing Tripo GLB looks directly toward camera (+Z)
+          // Build clean, grounded Chill Lo-Fi Groove (`dance_01`) & Joyful Yeti Hop (`jump`)
+          // in raw model space before orienting/scaling for the studio pedestal
+          const cleanClips = buildCleanCompanionClips(model, gltf.animations);
+          expressiveRigRef.current = cleanClips.expressiveRig;
+
+          // Rotate -90 deg around Y so +X facing model looks directly toward camera (+Z)
           model.rotation.y = -Math.PI / 2;
 
           const rawBox = new THREE.Box3().setFromObject(model);
@@ -1097,10 +1429,33 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
           const mixer = new THREE.AnimationMixer(model);
           mixerRef.current = mixer;
           const map: Record<string, THREE.AnimationAction> = {};
-          gltf.animations.forEach((clip) => {
-            map[clip.name] = mixer.clipAction(clip);
-          });
+          if (cleanClips.idleClip) map["idle"] = mixer.clipAction(cleanClips.idleClip);
+          if (cleanClips.waveClip)
+            map["wave_goodbye_01"] = mixer.clipAction(cleanClips.waveClip);
+          if (cleanClips.danceClip)
+            map["dance_01"] = mixer.clipAction(cleanClips.danceClip);
+          if (cleanClips.jumpClip) {
+            const jAct = mixer.clipAction(cleanClips.jumpClip);
+            jAct.setLoop(THREE.LoopOnce, 1);
+            jAct.clampWhenFinished = true;
+            map["jump"] = jAct;
+          }
           actionsRef.current = map;
+
+          // Auto-return smoothly from one-shot Jump back into calm Idle
+          mixer.addEventListener("finished", (evt) => {
+            if (evt.action === map["jump"] && map["idle"]) {
+              activeAnimNameRef.current = "idle";
+              map["idle"].reset();
+              map["idle"].enabled = true;
+              map["idle"].setEffectiveWeight(1);
+              map["idle"].setEffectiveTimeScale(1);
+              map["idle"].play();
+              evt.action.crossFadeTo(map["idle"], 0.28, false);
+              currentActionRef.current = map["idle"];
+              onSelectAnimation("idle");
+            }
+          });
 
           const startAction =
             map[activeAnimNameRef.current] ||
@@ -1138,13 +1493,17 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
     }, [archetype]);
 
     return (
-      <div className="console-module rounded-xl p-3 flex flex-col gap-3">
+      <div
+        className={`console-module yeti-border-glint ${
+          isSpeaking || isThinking ? "yeti-border-glint-active" : ""
+        } rounded-xl p-2.5 flex flex-col gap-2 flex-1 min-h-0`}
+      >
         {/* Top Bezel */}
-        <div className="flex items-center justify-between gap-2 px-1">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]" />
-            <span className="font-display text-xs font-bold tracking-[0.14em] text-sky-200 uppercase truncate">
-              [{companionName.toUpperCase()}] // {starter.name}
+        <div className="flex items-center justify-between gap-1.5 px-0.5 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]" />
+            <span className="font-display text-xs font-bold tracking-[0.1em] text-sky-200 uppercase truncate">
+              {companionName.toUpperCase()}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -1155,15 +1514,31 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
               type="button"
               onClick={() => applyCameraPreset("hero-front")}
               title="Reset 3D Camera"
-              className="p-1.5 rounded bg-slate-900 border border-slate-700 text-slate-300 hover:text-sky-300 hover:border-sky-500/60 transition-colors"
+              className="p-1 rounded bg-slate-900 border border-slate-700 text-slate-300 hover:text-sky-300 hover:border-sky-500/60 transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
+            {onToggleStarterMenu && (
+              <button
+                type="button"
+                onClick={onToggleStarterMenu}
+                aria-label="Toggle 3D Starter Menu"
+                title={t.chooseStarterTitle}
+                className={`flex items-center gap-1 px-2 py-1 rounded backdrop-blur-md border font-mono-tech text-[10px] font-bold transition-colors ${
+                  starterMenuOpen
+                    ? "bg-sky-500/25 border-sky-300/80 text-white shadow-[0_0_12px_rgba(56,189,248,0.28)]"
+                    : "bg-slate-900/55 border-sky-300/35 text-sky-200 hover:bg-sky-500/15 hover:border-sky-300/70"
+                }`}
+              >
+                <Menu className="w-3.5 h-3.5 text-sky-300" />
+                <span>YETI</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* 3D WebGL Viewport Well */}
-        <div className="console-well relative rounded-lg overflow-hidden aspect-[4/4.3] w-full">
+        {/* 3D WebGL Viewport Well — 100% unobstructed tall portrait showcase with gentle crystal glass sheen! */}
+        <div className="console-well yeti-viewport-sheen relative rounded-lg overflow-hidden aspect-[4/4.4] lg:aspect-auto lg:flex-1 lg:min-h-[220px] w-full">
           <div
             ref={mountRef}
             onPointerMove={(e) => {
@@ -1192,46 +1567,28 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
           <div className="pointer-events-none absolute bottom-2 left-2 w-4 h-4 border-b-2 border-l-2 border-orange-400/50" />
           <div className="pointer-events-none absolute bottom-2 right-2 w-4 h-4 border-b-2 border-r-2 border-orange-400/50" />
 
-          {/* Top-left subtle telemetry overlay */}
-          <div className="pointer-events-none absolute top-3 left-3.5 flex flex-col gap-0.5 font-mono-tech text-[10px] text-sky-200/85">
-            <span>H3.5 PBR · RIG V1.0 · OFFICIAL 3D SUI PIN</span>
-            <span>
-              GEAR: {activeCosmeticDef.name.toUpperCase()}
-              {isPreviewingLocked ? " (TRY-ON PREVIEW)" : ""}
-            </span>
-          </div>
-
-          {isPreviewingLocked && (
-            <div className="pointer-events-none absolute top-3 right-3.5 font-mono-tech text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/70 text-amber-200">
-              TRY-ON · UNLOCKS LV.{activeCosmeticDef.requiredLevel}
+          {/* Top-left subtle gear telemetry overlay (only when wearing special gear) */}
+          {previewCosmetic !== 0 && (
+            <div className="pointer-events-none absolute top-3 left-3.5 flex flex-col gap-0.5 font-mono-tech text-[10px] text-sky-200/85">
+              <span>
+                GEAR: {activeCosmeticDef.name.toUpperCase()}
+                {isPreviewingLocked ? " (TRY-ON)" : ""}
+              </span>
             </div>
           )}
 
-          {/* Bottom-left CLAY III Arcade Live Stats Plate */}
-          <div className="pointer-events-none absolute bottom-3 left-3.5 bg-slate-950/80 border border-slate-700/75 rounded px-2.5 py-1.5 font-mono-tech text-[10px] leading-tight">
-            <div className="text-sky-300 font-bold tracking-wider mb-0.5">
-              [{companionName.toUpperCase()}]
+          {isPreviewingLocked && (
+            <div className="pointer-events-none absolute top-3 right-3.5 font-mono-tech text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/70 text-amber-200">
+              TRY-ON · LV.{activeCosmeticDef.requiredLevel}
             </div>
-            <div className="text-slate-200">
-              STAMINA:{" "}
-              <span className="text-orange-400">
-                {formatStatTenths(stamina)}
-              </span>{" "}
-              · SPEED:{" "}
-              <span className="text-sky-300">{formatStatTenths(speed)}</span> ·
-              IQ:{" "}
-              <span className="text-emerald-400">
-                {formatStatTenths(intelligence)}
-              </span>
-            </div>
-          </div>
+          )}
 
           {/* Loading / Error State */}
           {!modelReady && !loadError && (
             <div className="absolute inset-0 bg-slate-950/85 flex flex-col items-center justify-center gap-3 p-6 text-center">
               <div className="w-10 h-10 rounded-full border-2 border-sky-400/30 border-t-sky-400 animate-spin" />
               <div className="font-mono-tech text-xs text-sky-200">
-                LOADING {starter.name} PBR 3D... {loadingProgress}%
+                LOADING {starter.name}... {loadingProgress}%
               </div>
               <div className="w-44 h-1.5 bg-slate-800 rounded overflow-hidden">
                 <div
@@ -1251,8 +1608,37 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
           )}
         </div>
 
-        {/* Arcade Animation Keycaps */}
-        <div className="grid grid-cols-4 gap-2">
+        {/* Clean Single-Line Stats / Live Comms Strip OUTSIDE the 3D Canvas (never covers Yeti!) */}
+        <div
+          className={`console-well shrink-0 rounded-md px-2.5 h-[24px] flex items-center justify-between gap-2 font-mono-tech text-[10px] ${
+            isSpeaking && spokenLine ? "border-orange-400/60" : ""
+          }`}
+        >
+          {isSpeaking && spokenLine ? (
+            <div className="flex items-center gap-1.5 min-w-0 w-full">
+              <span className="h-1.5 w-1.5 rounded-full bg-orange-400 animate-ping shrink-0" />
+              <span className="text-orange-300 font-bold shrink-0">SPEAKING:</span>
+              <span className="text-slate-100 truncate">&ldquo;{spokenLine}&rdquo;</span>
+            </div>
+          ) : (
+            <>
+              <span className="text-slate-300">
+                STA <span className="text-orange-400 font-bold">{formatStatTenths(stamina)}</span>
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className="text-slate-300">
+                SPD <span className="text-sky-300 font-bold">{formatStatTenths(speed)}</span>
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className="text-slate-300">
+                IQ <span className="text-emerald-400 font-bold">{formatStatTenths(intelligence)}</span>
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Compact Single-Row Animation + Say Hi Keycaps (reclaims +62px vertical height for 3D Yeti!) */}
+        <div className="grid grid-cols-5 gap-1 shrink-0">
           {ANIM_LABELS.map((item) => {
             const active = activeAnimation === item.id;
             return (
@@ -1263,92 +1649,67 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
                   onSelectAnimation(item.id);
                   switchAnimation(item.id, item.id === "dance_01");
                 }}
-                className={`keycap-btn rounded-md py-2 px-2 text-center font-display text-xs font-bold tracking-wider ${
+                className={`keycap-btn rounded-md py-1.5 px-1 text-center font-display text-[10px] font-bold tracking-wider ${
                   active
                     ? "keycap-orange"
                     : "bg-slate-800/90 text-slate-200 border border-slate-600/80 hover:border-sky-400/70"
                 }`}
               >
-                <div className="font-mono-tech text-[9px] opacity-70">
-                  {item.keyHint}
-                </div>
-                <div>{item.label}</div>
+                {item.label}
               </button>
             );
           })}
-        </div>
-
-        {/* Live Lofi Speech Comms Subtitles */}
-        {isSpeaking && spokenLine && (
-          <div className="console-well rounded-lg px-3 py-2 border-orange-400/60">
-            <div className="flex items-center gap-1.5 font-mono-tech text-[9px] text-orange-300 uppercase tracking-wider">
-              <span className="h-1.5 w-1.5 rounded-full bg-orange-400 animate-ping" />
-              MYLOFI COMMS · LIP-SYNC ACTIVE
-            </div>
-            <div className="text-xs font-medium text-slate-100 mt-0.5 line-clamp-2">
-              &ldquo;{spokenLine}&rdquo;
-            </div>
-          </div>
-        )}
-
-        {/* Lip-Sync Speech & Voice Bar */}
-        <div className="grid grid-cols-[1fr_auto] gap-2">
           <button
             type="button"
             onClick={() => {
               applyCameraPreset("closeup-face");
               blinkStateRef.current.blinkProgress = 0;
-              startLipSyncSpeech(starter.greeting);
+              startLipSyncSpeech(t.starterGreetings[archetype]);
             }}
-            className={`keycap-btn rounded-md py-2 px-3 font-display text-xs font-bold tracking-wider uppercase flex items-center justify-center gap-2 ${
+            title={t.sayHiBtn}
+            className={`keycap-btn rounded-md py-1.5 px-1 font-display text-[10px] font-bold tracking-wider uppercase flex items-center justify-center gap-1 ${
               isSpeaking
                 ? "keycap-cyan"
                 : "bg-slate-800/95 border border-sky-500/50 text-sky-200 hover:border-sky-400"
             }`}
           >
-            <MessageSquare className="w-3.5 h-3.5" />
-            {isSpeaking ? "SPEAKING + BLINKING..." : "05 // SAY HI + BLINK"}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const next = !voiceEnabled;
-              setVoiceEnabled(next);
-              if (
-                !next &&
-                typeof window !== "undefined" &&
-                "speechSynthesis" in window
-              ) {
-                window.speechSynthesis.cancel();
-              }
-            }}
-            title={
-              voiceEnabled
-                ? "Mute Browser TTS Voice"
-                : "Enable Browser TTS Voice"
-            }
-            className={`keycap-btn rounded-md px-3 py-2 font-mono-tech text-[10px] font-bold flex items-center gap-1.5 border ${
-              voiceEnabled
-                ? "bg-emerald-950/70 border-emerald-400/70 text-emerald-300"
-                : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            {voiceEnabled ? (
-              <Volume2 className="w-3.5 h-3.5" />
-            ) : (
-              <VolumeX className="w-3.5 h-3.5" />
-            )}
-            {voiceEnabled ? "TTS ON" : "TTS OFF"}
+            <MessageSquare className="w-3 h-3 shrink-0" />
+            <span>HI</span>
           </button>
         </div>
 
+        {VOICE_FEATURE_ENABLED && (
+          <div className="flex justify-end shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !voiceEnabled;
+                setVoiceEnabled(next);
+                yetiVoice.setEnabled(next);
+              }}
+              className={`keycap-btn rounded-md px-2.5 py-1 font-mono-tech text-[10px] font-bold flex items-center gap-1.5 border ${
+                voiceEnabled
+                  ? "bg-emerald-950/70 border-emerald-400/70 text-emerald-300"
+                  : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {voiceEnabled ? (
+                <Volume2 className="w-3.5 h-3.5" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+              {voiceEnabled ? t.voiceOn : t.voiceOff}
+            </button>
+          </div>
+        )}
+
         {/* Camera Angle & Lighting Controls */}
-        <div className="console-well rounded-lg p-2.5 flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
+        <div className="console-well rounded-lg p-1.5 flex flex-col gap-1 shrink-0">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="font-mono-tech text-[9px] uppercase tracking-wider text-slate-400 flex items-center gap-1 shrink-0">
               <Camera className="w-3 h-3 text-sky-400" /> CAMERA
             </span>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex gap-1">
               {(
                 [
                   ["hero-front", "FRONT"],
@@ -1361,7 +1722,7 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
                   key={id}
                   type="button"
                   onClick={() => applyCameraPreset(id)}
-                  className={`font-mono-tech text-[10px] px-2 py-0.5 rounded border transition-colors ${
+                  className={`font-mono-tech text-[9px] px-1.5 py-0.5 rounded border transition-colors ${
                     cameraPreset === id
                       ? "bg-sky-500/20 border-sky-400 text-sky-200"
                       : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
@@ -1373,11 +1734,11 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="font-mono-tech text-[9px] uppercase tracking-wider text-slate-400 flex items-center gap-1 shrink-0">
               <Sparkles className="w-3 h-3 text-orange-400" /> HABITAT
             </span>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex gap-1">
               {(
                 [
                   ["glacier-night", "GLACIER"],
@@ -1390,7 +1751,7 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
                   key={id}
                   type="button"
                   onClick={() => applyBackdropTheme(id)}
-                  className={`font-mono-tech text-[10px] px-2 py-0.5 rounded border transition-colors ${
+                  className={`font-mono-tech text-[9px] px-1.5 py-0.5 rounded border transition-colors ${
                     backdropTheme === id
                       ? "bg-orange-500/20 border-orange-400 text-orange-200"
                       : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
@@ -1401,33 +1762,6 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
               ))}
             </div>
           </div>
-        </div>
-
-        {/* Bottom Hardware Meter Strip */}
-        <div className="flex items-center justify-between px-1 pt-0.5">
-          <div className="flex items-center gap-1">
-            {[
-              { color: "bg-rose-500", on: true },
-              { color: "bg-orange-500", on: true },
-              { color: "bg-amber-400", on: modelReady },
-              { color: "bg-sky-400", on: Boolean(walrusReady) },
-              { color: "bg-emerald-400", on: Boolean(suiReady) },
-            ].map((seg, i) => (
-              <span
-                key={i}
-                className={`h-2.5 w-3.5 rounded-[2px] border border-slate-950 transition-opacity ${
-                  seg.color
-                } ${
-                  seg.on
-                    ? "opacity-100 shadow-[0_0_6px_rgba(56,189,248,0.45)]"
-                    : "opacity-25"
-                }`}
-              />
-            ))}
-          </div>
-          <span className="font-mono-tech text-[10px] text-slate-400">
-            DRAG 360° · MOVE CURSOR FOR EYE TRACKING
-          </span>
         </div>
       </div>
     );
