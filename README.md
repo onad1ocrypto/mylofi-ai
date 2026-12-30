@@ -2,7 +2,8 @@
 
 Built for **CLAY Hackathon III (Code Like A Yeti)** — **AI Product** Track on **Sui Network**.
 
-**Live App:** [https://ai.lofiescape.fun](https://ai.lofiescape.fun)
+**Live App:** [https://ai.lofiescape.fun](https://ai.lofiescape.fun)  
+**Demo Video (YouTube):** [https://youtu.be/ShiYe57u9BY](https://youtu.be/ShiYe57u9BY)
 
 **MyLofi AI** brings Lofi the Yeti to life as an interactive 3D PBR AI companion backed by **Sui Move 2024 Dynamic NFTs**, **Walrus decentralized memory storage**, and real-time **CoinMarketCap & Sui crypto market intelligence** across **7 languages**.
 
