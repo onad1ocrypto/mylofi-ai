@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Chakra_Petch, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/components/Providers";
+import { Analytics } from "@vercel/analytics/next";
 
 const displayFont = Chakra_Petch({
   subsets: ["latin"],
@@ -44,6 +45,7 @@ export default function RootLayout({
         <div className="relative z-10 min-h-screen">
           <Providers>{children}</Providers>
         </div>
+        <Analytics />
       </body>
     </html>
   );
