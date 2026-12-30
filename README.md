@@ -2,7 +2,7 @@
 
 Built for **CLAY Hackathon III (Code Like A Yeti)** — **AI Product** Track on **Sui Network**.
 
-**Live App:** [https://mylofi-ai.vercel.app](https://mylofi-ai.vercel.app)
+**Live App:** [https://ai.lofiescape.fun](https://ai.lofiescape.fun)
 
 **MyLofi AI** brings Lofi the Yeti to life as an interactive 3D PBR AI companion backed by **Sui Move 2024 Dynamic NFTs**, **Walrus decentralized memory storage**, and real-time **CoinMarketCap & Sui crypto market intelligence** across **7 languages**.
 
@@ -22,9 +22,9 @@ Built for **CLAY Hackathon III (Code Like A Yeti)** — **AI Product** Track on 
 3. **Live CoinMarketCap Market Hub & Official Crypto/Sui News Feed:**
    - Smooth horizontal **CMC Live Ticker Ribbon** (Top 10 crypto + Sui ecosystem & memecoins, pauses on hover).
    - **Market Status** (Fear & Greed gauge, Global Market Cap, CMC20 index, Altcoin Season, BTC/ETH ETF flows), **Trending / Gainers / Losers / Most Visited**, **Latest Crypto & Sui News** (CoinDesk, Cointelegraph, Decrypt, The Block, Sui Blog), **Sui Ecosystem & Memecoins**, and **Crypto Sectors**.
-4. **3-Stage Web3 Onboarding (Nightly Wallet + On-Chain Sui NFT Gate):**
+4. **3-Stage Web3 Onboarding (Slush & Sui Wallets + On-Chain Sui NFT Gate):**
    - **Visitor Mode:** Preview the 3D Yeti stage, switch starters/habitats, browse live CoinMarketCap & news feeds, and view the on-chain leaderboard freely.
-   - **Connected (0 NFTs):** Pick a starter Yeti and mint your own `LofiCompanion` Dynamic NFT on Sui Testnet directly inline (with 1-click Sui Testnet Faucet link).
+   - **Connected (0 NFTs):** Pick a starter Yeti and mint your own `LofiCompanion` Dynamic NFT on Sui Testnet directly inline via Sui gRPC (with 1-click Sui Testnet Faucet link).
    - **Verified Holder:** Unlocks 60 AI chats/day, 10 Walrus memory pins/day, 4 daily on-chain quests, and permanent 3D gear equipping — strictly scoped per wallet address.
 5. **CLAY III Stats, 4 Clock-Verified Daily Quests & 3D Wardrobe:**
    - Live `STAMINA`, `SPEED`, and `INTELLIGENCE` meters (`0.0 → 99.9`), `LEVEL / XP`, `Daily Streak`, and Lofi `Clean Water Drops`.
@@ -50,7 +50,7 @@ Built for **CLAY Hackathon III (Code Like A Yeti)** — **AI Product** Track on 
 ## Architecture
 
 - **Frontend:** Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS v4, Three.js (`GLTFLoader`, `SVGLoader`, `RoomEnvironment` IBL, custom procedural PBR 3D accessories & eyewear).
-- **Sui Integration:** `@mysten/dapp-kit` (Nightly Wallet), `@mysten/sui/grpc` (`SuiGrpcClient` for `getObject` and `simulateTransaction`), Sui Testnet GraphQL (`https://graphql.testnet.sui.io/graphql`), Move 2024 contract (`move/mylofi/sources/companion.move`).
+- **Sui Integration:** `@mysten/dapp-kit` (Slush & Sui Wallet Standard), `@mysten/sui/grpc` (`SuiGrpcClient` for `getObject`, `listCoins`, `simulateTransaction`, and `executeTransaction`), Sui Testnet GraphQL (`https://graphql.testnet.sui.io/graphql`), Move 2024 contract (`move/mylofi/sources/companion.move`).
 - **Decentralized Storage:** Multi-publisher Walrus Testnet proxy (`/api/walrus/memory`).
 - **Market Data & News:** Cached CoinMarketCap API integration (`/api/crypto/market`, `/api/crypto/hub`) + multi-source official RSS aggregator (`/api/crypto/news`).
 
