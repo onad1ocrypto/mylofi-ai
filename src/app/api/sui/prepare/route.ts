@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Inputs, Transaction } from "@mysten/sui/transactions";
 import { buildCompanionTransaction, mistToSuiString } from "@/lib/companion-tx";
+import { countOwnedLofiNftsOnChain } from "@/lib/sui-nft-verify";
 import {
   MYLOFI_PACKAGE_ID,
   MYLOFI_REGISTRY_ID,
@@ -172,6 +173,33 @@ export async function POST(request: Request) {
         { ok: false, error: "MyLofi Move package is not configured yet." },
         { status: 400 }
       );
+    }
+
+    // Strict 1-NFT-per-wallet enforcement for mint/adopt (no admin bypass, no cache)
+    if (body.action.kind === "adopt") {
+      const owned = await countOwnedLofiNftsOnChain(body.sender);
+      if (!owned.checkedOk) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: "OWNERSHIP_CHECK_FAILED",
+            error:
+              "Could not verify existing NFT ownership on Sui Testnet. Please try again in a moment.",
+          },
+          { status: 503 }
+        );
+      }
+      if (owned.count > 0) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: "ALREADY_MINTED",
+            error:
+              "This wallet has already minted a Lofi Yeti NFT (limit: 1 NFT per wallet, locked to your initial choice).",
+          },
+          { status: 409 }
+        );
+      }
     }
 
     const client = new SuiGrpcClient({

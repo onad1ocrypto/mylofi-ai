@@ -28,6 +28,59 @@ export function invalidateNftCache(walletAddress?: string | null) {
   nftOwnershipCache.delete(walletAddress.trim().toLowerCase());
 }
 
+/**
+ * Always queries real on-chain LofiCompanion NFT ownership count on Sui Testnet
+ * WITHOUT admin bypass or cache — used strictly to enforce 1 NFT per wallet on mint.
+ */
+export async function countOwnedLofiNftsOnChain(
+  walletAddress?: string | null
+): Promise<{ count: number; checkedOk: boolean }> {
+  if (!isValidSuiAddress(walletAddress) || !isMyLofiContractConfigured()) {
+    return { count: 0, checkedOk: false };
+  }
+
+  const normalized = walletAddress!.trim().toLowerCase();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(SUI_TESTNET_GRAPHQL_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      cache: "no-store",
+      body: JSON.stringify({
+        query: `{
+          objects(
+            filter: {
+              owner: "${normalized}",
+              type: "${MYLOFI_PACKAGE_ID}::companion::LofiCompanion"
+            },
+            first: 3
+          ) {
+            nodes {
+              address
+            }
+          }
+        }`,
+      }),
+    });
+
+    if (!res.ok) {
+      return { count: 0, checkedOk: false };
+    }
+
+    const json = (await res.json()) as {
+      data?: { objects?: { nodes?: Array<{ address?: string }> } };
+    };
+    const count = json.data?.objects?.nodes?.length ?? 0;
+    return { count, checkedOk: true };
+  } catch {
+    return { count: 0, checkedOk: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function verifyOwnedLofiNft(
   walletAddress?: string | null,
   bypassCache = false

@@ -172,6 +172,7 @@ export function MyLofiApp() {
   const [busyCosmeticId, setBusyCosmeticId] = useState<CosmeticId | null>(null);
   const [adopting, setAdopting] = useState(false);
   const [adoptError, setAdoptError] = useState<string | null>(null);
+  const [mintedLockWallet, setMintedLockWallet] = useState<string | null>(null);
   const [toastBanner, setToastBanner] = useState<string | null>(null);
 
   const [registryStats, setRegistryStats] = useState<RegistryStats>({
@@ -210,7 +211,9 @@ export function MyLofiApp() {
   // 2) "needs-mint": Connected Nightly Wallet with 0 Yeti NFTs -> inline Pick Starter & Mint
   // 3) "unlocked": Verified on-chain LofiCompanion NFT holder (or Owner wallet) -> Full AI Chat (60/day), Quests, Gear, Walrus
   const currentWalletNorm = account?.address?.trim().toLowerCase() || null;
-  const hasMintedNft = ownedCompanions.length > 0;
+  const hasMintedNft =
+    ownedCompanions.length > 0 ||
+    (Boolean(currentWalletNorm) && mintedLockWallet === currentWalletNorm);
   const accessStage: AccessStage = !account
     ? "visitor"
     : isAdmin || hasMintedNft
@@ -490,8 +493,14 @@ export function MyLofiApp() {
     fetchOnChainState();
   }, [fetchOnChainState]);
 
-  // Switch Starter Archetype (allowed freely in Guest Demo or before Adopting)
+  // Switch Starter Archetype (allowed freely in Guest Demo or before minting your 1st NFT)
   const handleSelectStarter = (arch: StarterArchetypeId) => {
+    if (account && hasMintedNft) {
+      showToast(
+        "Your wallet already minted a Yeti NFT — your starter archetype is permanently locked."
+      );
+      return;
+    }
     const starter = getStarterById(arch);
     setCompanion((prev) => ({
       ...prev,
@@ -562,6 +571,13 @@ export function MyLofiApp() {
       showToast(msg);
       return;
     }
+    if (hasMintedNft) {
+      const msg =
+        "This wallet has already minted a Lofi Yeti NFT (limit: 1 NFT per wallet).";
+      setAdoptError(msg);
+      showToast(msg);
+      return;
+    }
 
     setAdopting(true);
     try {
@@ -571,6 +587,7 @@ export function MyLofiApp() {
         archetype: companion.archetype,
       });
       setLastTxDigest(result.digest);
+      setMintedLockWallet(currentWalletNorm);
       setAdoptError(null);
       stageRef.current?.triggerCelebration(
         `I'm officially alive on Sui Testnet as ${cleanName}! Let's climb the leaderboard!`
@@ -1375,6 +1392,7 @@ export function MyLofiApp() {
             <div className="flex flex-col gap-2">
               {STARTER_CATALOG.map((st) => {
                 const selected = companion.archetype === st.id;
+                const lockedOther = Boolean(account && hasMintedNft && !selected);
                 const glassesNote =
                   st.id === 0
                     ? "Graphite Wayfarer Clear"
@@ -1385,20 +1403,37 @@ export function MyLofiApp() {
                   <button
                     key={st.id}
                     type="button"
+                    disabled={lockedOther}
                     onClick={() => handleSelectStarter(st.id)}
                     className={`keycap-btn rounded-lg p-2.5 text-left border transition-colors ${
                       selected
-                        ? "bg-sky-500/24 border-sky-300/85 text-white"
-                        : "bg-slate-950/55 border-slate-700/70 text-slate-200 hover:border-sky-400/60 hover:bg-slate-900/70"
+                        ? hasMintedNft && account
+                          ? "bg-emerald-500/20 border-emerald-400/85 text-white"
+                          : "bg-sky-500/24 border-sky-300/85 text-white"
+                        : lockedOther
+                          ? "bg-slate-950/35 border-slate-800/70 text-slate-500 opacity-55 cursor-not-allowed"
+                          : "bg-slate-950/55 border-slate-700/70 text-slate-200 hover:border-sky-400/60 hover:bg-slate-900/70"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-display text-xs font-bold leading-tight">
                         {st.name}
                       </span>
-                      <span className="font-mono-tech text-[9px] text-orange-300 shrink-0">
-                        {st.specialty}
-                      </span>
+                      {account && hasMintedNft ? (
+                        selected ? (
+                          <span className="font-mono-tech text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/60 text-emerald-200 shrink-0">
+                            MINTED
+                          </span>
+                        ) : (
+                          <span className="font-mono-tech text-[9px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-400 shrink-0 flex items-center gap-0.5">
+                            <Lock className="w-2.5 h-2.5" /> LOCKED
+                          </span>
+                        )
+                      ) : (
+                        <span className="font-mono-tech text-[9px] text-orange-300 shrink-0">
+                          {st.specialty}
+                        </span>
+                      )}
                     </div>
                     <div className="font-mono-tech text-[9px] text-sky-200/80 mt-1">
                       Eyewear: {glassesNote}
@@ -1408,29 +1443,58 @@ export function MyLofiApp() {
               })}
             </div>
 
-            {/* Name & Adopt Dynamic NFT Row (stacked cleanly so long labels like MINT / ADOPT NFT never overflow!) */}
+            {/* Name & Adopt Dynamic NFT Row (locked to 1 NFT per wallet once minted!) */}
             <div className="pt-2 border-t border-sky-200/15 flex flex-col gap-2">
-              <input
-                type="text"
-                maxLength={24}
-                value={adoptNameInput}
-                onChange={(e) => setAdoptNameInput(e.target.value)}
-                placeholder={t.namePlaceholder}
-                className="w-full min-w-0 console-well rounded-md px-2.5 py-1.5 font-mono-tech text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-sky-400"
-              />
-              <button
-                type="button"
-                disabled={adopting}
-                onClick={handleAdoptOnChain}
-                className="w-full keycap-btn keycap-orange rounded-md px-3 py-2 font-display text-[11px] font-bold tracking-wider uppercase flex items-center justify-center gap-1.5 disabled:opacity-50"
-              >
-                {adopting ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
-                {account ? t.mintAdoptBtn : t.setNameBtn}
-              </button>
+              {account && hasMintedNft ? (
+                <div className="rounded-lg bg-emerald-950/60 border border-emerald-400/50 p-2.5 flex flex-col gap-1">
+                  <div className="font-mono-tech text-[10px] font-bold text-emerald-300 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>1/1 YETI NFT MINTED · LOCKED</span>
+                  </div>
+                  <div className="font-mono-tech text-[10px] text-slate-200">
+                    Each wallet can only mint 1 character NFT based on your initial choice.
+                  </div>
+                  {companion.objectId && (
+                    <a
+                      href={explorerObjectUrl(companion.objectId)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-mono-tech text-[10px] text-sky-300 hover:text-sky-200 underline inline-flex items-center gap-1 mt-0.5"
+                    >
+                      View on Suiscan <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <input
+                    type="text"
+                    maxLength={24}
+                    value={adoptNameInput}
+                    onChange={(e) => setAdoptNameInput(e.target.value)}
+                    placeholder={t.namePlaceholder}
+                    className="w-full min-w-0 console-well rounded-md px-2.5 py-1.5 font-mono-tech text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={adopting}
+                    onClick={handleAdoptOnChain}
+                    className="w-full keycap-btn keycap-orange rounded-md px-3 py-2 font-display text-[11px] font-bold tracking-wider uppercase flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    {adopting ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    {account ? t.mintAdoptBtn : t.setNameBtn}
+                  </button>
+                  {adoptError && (
+                    <div className="rounded-md px-2.5 py-1.5 bg-rose-950/70 border border-rose-400/55 font-mono-tech text-[10px] text-rose-100 leading-relaxed">
+                      {adoptError}
+                    </div>
+                  )}
+                </>
+              )}
 
               {ownedCompanions.length > 1 && (
                 <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-800/80">
