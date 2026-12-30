@@ -36,7 +36,6 @@ import {
   getCosmeticById,
   getStarterById,
 } from "@/lib/lofi-catalog";
-import { buildCompanionTransaction } from "@/lib/companion-tx";
 import {
   DEFAULT_LANGUAGE,
   LANGUAGE_OPTIONS,
@@ -60,6 +59,7 @@ import type {
   ChatApiResponse,
   ChatMessage,
   ChatQuotaInfo,
+  CompanionTxAction,
   CosmeticId,
   DryRunSummary,
   LeaderboardEntry,
@@ -89,7 +89,32 @@ interface ServerProviderInfo {
 
 export function MyLofiApp() {
   const account = useCurrentAccount();
-  const { mutateAsync: signAndExecute } = useSignAndExecuteTransaction();
+  // Execute signed transactions via our Sui Testnet gRPC endpoint (/api/sui/execute)
+  // because public Sui Testnet fullnodes have deprecated legacy JSON-RPC.
+  const { mutateAsync: signAndExecute } = useSignAndExecuteTransaction({
+    execute: async ({ bytes, signature }) => {
+      const res = await fetch("/api/sui/execute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bytes, signature }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        digest?: string;
+        effects?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.digest) {
+        throw new Error(
+          data.error || "Failed to execute transaction on Sui Testnet gRPC."
+        );
+      }
+      return {
+        digest: data.digest,
+        effects: data.effects ? { bcs: data.effects } : undefined,
+      };
+    },
+  });
   const stageRef = useRef<LofiStageHandle | null>(null);
   const leftColumnRef = useRef<HTMLDivElement | null>(null);
   const chatTopRef = useRef<HTMLDivElement | null>(null);
@@ -146,6 +171,7 @@ export function MyLofiApp() {
   const [busyQuestId, setBusyQuestId] = useState<QuestId | null>(null);
   const [busyCosmeticId, setBusyCosmeticId] = useState<CosmeticId | null>(null);
   const [adopting, setAdopting] = useState(false);
+  const [adoptError, setAdoptError] = useState<string | null>(null);
   const [toastBanner, setToastBanner] = useState<string | null>(null);
 
   const [registryStats, setRegistryStats] = useState<RegistryStats>({
@@ -269,6 +295,7 @@ export function MyLofiApp() {
     setPreviewCosmetic(0);
     setQuota(null);
     setChatError(null);
+    setAdoptError(null);
     setLastWalrus(null);
     setLastTxDigest(null);
     setMessages([
@@ -481,9 +508,47 @@ export function MyLofiApp() {
     stageRef.current?.speak(UI_STRINGS[language].starterGreetings[arch]);
   };
 
+  // Prepare transaction via Sui Testnet gRPC (checks gas balance + resolves SharedObjects)
+  // then sign with Nightly Wallet on sui:testnet and broadcast via gRPC /api/sui/execute.
+  const executeCompanionTx = useCallback(
+    async (action: CompanionTxAction) => {
+      if (!account?.address) {
+        throw new Error("Connect Nightly Wallet on Sui Testnet first.");
+      }
+
+      const prepRes = await fetch("/api/sui/prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          sender: account.address,
+        }),
+      });
+      const prep = (await prepRes.json()) as {
+        ok?: boolean;
+        txJson?: string;
+        error?: string;
+        code?: string;
+      };
+
+      if (!prepRes.ok || !prep.ok || !prep.txJson) {
+        throw new Error(
+          prep.error || "Failed to prepare transaction on Sui Testnet."
+        );
+      }
+
+      return await signAndExecute({
+        transaction: prep.txJson,
+        chain: "sui:testnet",
+      });
+    },
+    [account?.address, signAndExecute]
+  );
+
   // Adopt real LofiCompanion Dynamic NFT on Sui Testnet
   const handleAdoptOnChain = async () => {
     const cleanName = adoptNameInput.trim().slice(0, 24) || "Frosty";
+    setAdoptError(null);
     if (!account) {
       setCompanion((prev) => ({ ...prev, name: cleanName }));
       showToast(
@@ -492,28 +557,31 @@ export function MyLofiApp() {
       return;
     }
     if (!contractLive) {
-      showToast("Move package ID not configured yet.");
+      const msg = "Move package ID not configured yet.";
+      setAdoptError(msg);
+      showToast(msg);
       return;
     }
 
     setAdopting(true);
     try {
-      const { tx } = buildCompanionTransaction({
+      const result = await executeCompanionTx({
         kind: "adopt",
         name: cleanName,
         archetype: companion.archetype,
       });
-      const result = await signAndExecute({ transaction: tx });
       setLastTxDigest(result.digest);
+      setAdoptError(null);
       stageRef.current?.triggerCelebration(
         `I'm officially alive on Sui Testnet as ${cleanName}! Let's climb the leaderboard!`
       );
       showToast(`Adopted ${cleanName} on Sui Testnet! Tx: ${result.digest.slice(0, 12)}...`);
       setTimeout(() => fetchOnChainState(), 2200);
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Adopt transaction rejected."
-      );
+      const msg =
+        err instanceof Error ? err.message : "Adopt transaction rejected.";
+      setAdoptError(msg);
+      showToast(msg);
     } finally {
       setAdopting(false);
     }
@@ -667,14 +735,13 @@ export function MyLofiApp() {
     if (!account || !companion.objectId || !blobId) return;
     setSyncingChain(true);
     try {
-      const { tx } = buildCompanionTransaction({
+      const result = await executeCompanionTx({
         kind: "sync_walrus",
         companionId: companion.objectId,
         walrusBlobId: blobId,
         mood: companion.mood,
         iqBonus: 10,
       });
-      const result = await signAndExecute({ transaction: tx });
       setLastTxDigest(result.digest);
       stageRef.current?.triggerCelebration(
         "Walrus memory synced right onto my Sui Dynamic NFT! +15 XP!"
@@ -700,12 +767,11 @@ export function MyLofiApp() {
 
     try {
       if (account && companion.source === "onchain" && companion.objectId && contractLive) {
-        const { tx } = buildCompanionTransaction({
+        const result = await executeCompanionTx({
           kind: "claim_quest",
           companionId: companion.objectId,
           questId,
         });
-        const result = await signAndExecute({ transaction: tx });
         setLastTxDigest(result.digest);
         stageRef.current?.playAnimation(q.animation, true);
         stageRef.current?.speak(q.lofiLine);
@@ -765,12 +831,11 @@ export function MyLofiApp() {
 
     try {
       if (account && companion.source === "onchain" && companion.objectId && contractLive) {
-        const { tx } = buildCompanionTransaction({
+        const result = await executeCompanionTx({
           kind: "equip_cosmetic",
           companionId: companion.objectId,
           cosmeticId,
         });
-        const result = await signAndExecute({ transaction: tx });
         setLastTxDigest(result.digest);
         stageRef.current?.triggerCelebration(
           `Equipped ${item.name} permanently on Sui! Looking sharp!`
@@ -1021,6 +1086,7 @@ export function MyLofiApp() {
                 )}
                 adoptNameInput={adoptNameInput}
                 adopting={adopting}
+                adoptError={adoptError}
                 onChangeAdoptName={setAdoptNameInput}
                 onSelectStarter={handleSelectStarter}
                 onAdoptOnChain={handleAdoptOnChain}

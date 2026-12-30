@@ -44,6 +44,7 @@ interface ChatCompanionPanelProps {
   hasMarketHub?: boolean;
   adoptNameInput: string;
   adopting: boolean;
+  adoptError?: string | null;
   onChangeAdoptName: (name: string) => void;
   onSelectStarter: (arch: StarterArchetypeId) => void;
   onAdoptOnChain: () => void;
@@ -71,6 +72,7 @@ export function ChatCompanionPanel({
   hasMarketHub,
   adoptNameInput,
   adopting,
+  adoptError,
   onChangeAdoptName,
   onSelectStarter,
   onAdoptOnChain,
@@ -428,6 +430,12 @@ export function ChatCompanionPanel({
                 <ExternalLink className="w-2.5 h-2.5" />
               </a>
             </div>
+
+            {adoptError && (
+              <div className="rounded-lg px-3 py-2 bg-rose-950/70 border border-rose-400/55 font-mono-tech text-[11px] text-rose-100 leading-relaxed">
+                {adoptError}
+              </div>
+            )}
           </div>
         )}
       </div>
