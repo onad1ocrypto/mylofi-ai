@@ -1,12 +1,157 @@
 import { NextResponse } from "next/server";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
+import { Inputs, Transaction } from "@mysten/sui/transactions";
 import { buildCompanionTransaction, mistToSuiString } from "@/lib/companion-tx";
-import { SUI_RPC_URL, isMyLofiContractConfigured } from "@/lib/sui-config";
+import {
+  MYLOFI_PACKAGE_ID,
+  MYLOFI_REGISTRY_ID,
+  SUI_CLOCK_OBJECT_ID,
+  SUI_RPC_URL,
+  isMyLofiContractConfigured,
+} from "@/lib/sui-config";
 import type { CompanionTxAction } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 const MIN_GAS_MIST = BigInt(10_000_000); // 0.01 SUI safety threshold
+const CLASSIC_GAS_BUDGET = BigInt(20_000_000); // 0.02 SUI (actual adopt is ~0.0054 SUI)
+
+async function buildClassicResolvedTx(
+  client: SuiGrpcClient,
+  action: CompanionTxAction,
+  sender: string,
+  coins: Array<{ objectId: string; version: string; digest: string; balance: string }>
+): Promise<string> {
+  const [regResp, rgpResp] = await Promise.all([
+    client.getObject({ objectId: MYLOFI_REGISTRY_ID }),
+    client.getReferenceGasPrice(),
+  ]);
+
+  const regOwner = regResp.object?.owner as
+    | { Shared?: { initialSharedVersion?: string } }
+    | undefined;
+  const registryInitialVersion =
+    regOwner?.Shared?.initialSharedVersion || "1";
+  const rgp = BigInt(rgpResp.referenceGasPrice || "1000");
+
+  // Pick enough SUI coins to cover CLASSIC_GAS_BUDGET (up to 10 coins)
+  const selectedCoins: Array<{ objectId: string; version: string; digest: string }> = [];
+  let sumMist = BigInt(0);
+  const sorted = [...coins].sort((a, b) =>
+    BigInt(b.balance || "0") > BigInt(a.balance || "0") ? 1 : -1
+  );
+  for (const c of sorted) {
+    selectedCoins.push({
+      objectId: c.objectId,
+      version: c.version,
+      digest: c.digest,
+    });
+    sumMist += BigInt(c.balance || "0");
+    if (sumMist >= CLASSIC_GAS_BUDGET || selectedCoins.length >= 10) break;
+  }
+
+  const budget = sumMist < CLASSIC_GAS_BUDGET ? sumMist : CLASSIC_GAS_BUDGET;
+
+  const tx = new Transaction();
+  tx.setSender(sender);
+  tx.setGasPrice(rgp);
+  tx.setGasBudget(budget);
+  tx.setGasPayment(selectedCoins);
+
+  const registryArg = tx.object(
+    Inputs.SharedObjectRef({
+      objectId: MYLOFI_REGISTRY_ID,
+      initialSharedVersion: registryInitialVersion,
+      mutable: true,
+    })
+  );
+  const clockArg = tx.object(
+    Inputs.SharedObjectRef({
+      objectId: SUI_CLOCK_OBJECT_ID,
+      initialSharedVersion: "1",
+      mutable: false,
+    })
+  );
+
+  const targetPrefix = `${MYLOFI_PACKAGE_ID}::companion`;
+
+  const resolveOwnedCompanion = async (companionId: string) => {
+    const objResp = await client.getObject({ objectId: companionId });
+    const obj = objResp.object;
+    if (!obj?.objectId || !obj.version || !obj.digest) {
+      throw new Error("Could not resolve owned LofiCompanion object on Sui Testnet.");
+    }
+    return tx.object(
+      Inputs.ObjectRef({
+        objectId: obj.objectId,
+        version: obj.version,
+        digest: obj.digest,
+      })
+    );
+  };
+
+  switch (action.kind) {
+    case "adopt": {
+      const cleanName = action.name.trim().slice(0, 24) || "Frosty";
+      tx.moveCall({
+        target: `${targetPrefix}::adopt_lofi`,
+        arguments: [
+          registryArg,
+          tx.pure.string(cleanName),
+          tx.pure.u8(action.archetype),
+          clockArg,
+        ],
+      });
+      break;
+    }
+    case "claim_quest": {
+      const companionArg = await resolveOwnedCompanion(action.companionId);
+      tx.moveCall({
+        target: `${targetPrefix}::claim_daily_quest`,
+        arguments: [
+          registryArg,
+          companionArg,
+          tx.pure.u8(action.questId),
+          clockArg,
+        ],
+      });
+      break;
+    }
+    case "equip_cosmetic": {
+      const companionArg = await resolveOwnedCompanion(action.companionId);
+      tx.moveCall({
+        target: `${targetPrefix}::equip_cosmetic`,
+        arguments: [
+          registryArg,
+          companionArg,
+          tx.pure.u8(action.cosmeticId),
+          clockArg,
+        ],
+      });
+      break;
+    }
+    case "sync_walrus": {
+      const companionArg = await resolveOwnedCompanion(action.companionId);
+      tx.moveCall({
+        target: `${targetPrefix}::sync_walrus_memory`,
+        arguments: [
+          registryArg,
+          companionArg,
+          tx.pure.string(action.walrusBlobId),
+          tx.pure.string(action.mood),
+          tx.pure.u64(Math.max(0, Math.min(15, Math.round(action.iqBonus)))),
+          clockArg,
+        ],
+      });
+      break;
+    }
+  }
+
+  // Build offline (WITHOUT client) so Sui gRPC does NOT inject the new "Validity" expiration
+  // variant that older Nightly Wallet extension builds cannot parse!
+  await tx.build();
+  return await tx.toJSON();
+}
 
 export async function POST(request: Request) {
   try {
@@ -34,9 +179,19 @@ export async function POST(request: Request) {
       baseUrl: SUI_RPC_URL,
     });
 
-    // 1. Check real Sui Testnet balance (coinBalance + addressBalance) via gRPC
-    const balResp = await client.getBalance({ owner: body.sender });
+    // 1. Check real Sui Testnet balance + standard SUI coin objects via gRPC
+    const [balResp, coinsResp] = await Promise.all([
+      client.getBalance({ owner: body.sender }),
+      client.listCoins({
+        owner: body.sender,
+        coinType: "0x2::sui::SUI",
+        limit: 20,
+      }),
+    ]);
+
     const totalMist = BigInt(balResp.balance?.balance || "0");
+    const coinMist = BigInt(balResp.balance?.coinBalance || "0");
+    const addressMist = BigInt(balResp.balance?.addressBalance || "0");
     const balanceSui = mistToSuiString(totalMist);
 
     if (totalMist < MIN_GAS_MIST) {
@@ -52,17 +207,39 @@ export async function POST(request: Request) {
       );
     }
 
-    // 2. Build & resolve SharedObjects + GasData via Sui gRPC (avoids deprecated JSON-RPC!)
+    const coins = coinsResp.objects || [];
+
+    // 2. Prefer classic coin-based Transaction (expiration: null, zero "Validity", zero "UnresolvedObject")
+    //    for 100% Nightly Wallet compatibility!
+    if (coins.length > 0 && coinMist >= MIN_GAS_MIST) {
+      const txJson = await buildClassicResolvedTx(
+        client,
+        body.action,
+        body.sender,
+        coins
+      );
+      return NextResponse.json({
+        ok: true,
+        mode: "classic-coin",
+        txJson,
+        balanceMist: totalMist.toString(),
+        balanceSui,
+      });
+    }
+
+    // 3. Fallback for pure Address-Balance wallets (0 coin objects, balance > 0)
     const { tx } = buildCompanionTransaction(body.action);
     tx.setSender(body.sender);
-
     await tx.build({ client });
     const txJson = await tx.toJSON();
 
     return NextResponse.json({
       ok: true,
+      mode: "address-balance",
       txJson,
       balanceMist: totalMist.toString(),
+      coinMist: coinMist.toString(),
+      addressMist: addressMist.toString(),
       balanceSui,
     });
   } catch (err) {
