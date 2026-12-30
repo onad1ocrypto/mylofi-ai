@@ -513,7 +513,7 @@ export function MyLofiApp() {
   const executeCompanionTx = useCallback(
     async (action: CompanionTxAction) => {
       if (!account?.address) {
-        throw new Error("Connect Nightly Wallet on Sui Testnet first.");
+        throw new Error("Connect your Sui Wallet on Sui Testnet first.");
       }
 
       const prepRes = await fetch("/api/sui/prepare", {
@@ -1022,7 +1022,7 @@ export function MyLofiApp() {
                 Public launch anti-spam gate is active. Connect your Sui wallet to adopt your living 3D Lofi Dynamic NFT, chat with AI, and rank on the on-chain leaderboard.
               </p>
             </div>
-            <NightlyWalletButton connectLabel="CONNECT NIGHTLY WALLET" />
+            <NightlyWalletButton connectLabel="CONNECT SUI WALLET" />
           </div>
         </main>
       ) : (

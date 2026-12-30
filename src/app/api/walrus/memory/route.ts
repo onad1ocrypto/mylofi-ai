@@ -22,7 +22,7 @@ export async function POST(request: Request) {
         {
           code: "WALLET_REQUIRED",
           error:
-            "Connect your Nightly Wallet (Sui Testnet) to save AI memories to Walrus.",
+            "Connect your Sui Wallet (Sui Testnet) to save AI memories to Walrus.",
         },
         { status: 403 }
       );

@@ -201,7 +201,7 @@ export async function POST(request: Request) {
           code: "INSUFFICIENT_TESTNET_SUI",
           balanceMist: totalMist.toString(),
           balanceSui,
-          error: `Insufficient Sui Testnet gas (${balanceSui} SUI). Claim free Testnet SUI from the Faucet and ensure Nightly Wallet is switched to Sui Testnet.`,
+          error: `Insufficient Sui Testnet gas (${balanceSui} SUI). Claim free Testnet SUI from the Faucet and make sure your Sui Wallet is switched to Sui Testnet.`,
         },
         { status: 400 }
       );
@@ -251,7 +251,7 @@ export async function POST(request: Request) {
         ok: false,
         code: isInsufficient ? "INSUFFICIENT_TESTNET_SUI" : "PREPARE_FAILED",
         error: isInsufficient
-          ? "Insufficient Sui Testnet SUI for gas. Claim Testnet SUI from the Faucet and make sure Nightly Wallet is on Sui Testnet."
+          ? "Insufficient Sui Testnet SUI for gas. Claim free Testnet SUI from the Faucet and make sure your Sui Wallet is switched to Sui Testnet."
           : msg,
       },
       { status: 400 }
