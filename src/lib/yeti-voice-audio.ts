@@ -11,8 +11,8 @@ class YetiNeuralVoicePlayer {
   private currentSource: AudioBufferSourceNode | null = null;
   private abortController: AbortController | null = null;
   private decodedCache = new Map<string, AudioBuffer>();
-  // Voice output temporarily paused until core polish is complete (flip true to re-enable)
-  private enabled = false;
+  // Neural Voice enabled by default (user can toggle mute anytime in the Yeti header)
+  private enabled = true;
   private playing = false;
   private lastProvider = "";
   private unlockBound = false;
@@ -114,10 +114,13 @@ class YetiNeuralVoicePlayer {
   public async speak(params: {
     text: string;
     archetype: StarterArchetypeId;
+    walletAddress?: string;
+    language?: string;
+    forcePlay?: boolean;
     onAudioStart?: (durationSec: number) => void;
     onAudioEnd?: () => void;
   }): Promise<boolean> {
-    if (!this.enabled) return false;
+    if (!this.enabled && !params.forcePlay) return false;
     const clean = params.text.trim();
     if (!clean) return false;
 
@@ -127,7 +130,8 @@ class YetiNeuralVoicePlayer {
 
     const ac = new AbortController();
     this.abortController = ac;
-    const cacheKey = `${params.archetype}:${clean.toLowerCase()}`;
+    const langKey = params.language || "en";
+    const cacheKey = `${langKey}:${clean.toLowerCase()}`;
 
     try {
       let audioBuffer = this.decodedCache.get(cacheKey);
@@ -139,6 +143,8 @@ class YetiNeuralVoicePlayer {
           body: JSON.stringify({
             text: clean,
             archetype: params.archetype,
+            walletAddress: params.walletAddress,
+            language: langKey,
           }),
         });
 
@@ -155,7 +161,7 @@ class YetiNeuralVoicePlayer {
         this.decodedCache.set(cacheKey, audioBuffer);
       }
 
-      if (ac.signal.aborted || !this.enabled) return false;
+      if (ac.signal.aborted || (!this.enabled && !params.forcePlay)) return false;
       if (ctx.state === "suspended") {
         await ctx.resume().catch(() => {});
       }

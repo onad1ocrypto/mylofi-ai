@@ -73,6 +73,7 @@ interface LofiStage3DProps {
   isThinking?: boolean;
   walrusReady?: boolean;
   suiReady?: boolean;
+  walletAddress?: string;
   language?: AppLanguage;
   starterMenuOpen?: boolean;
   onToggleStarterMenu?: () => void;
@@ -484,8 +485,8 @@ function attachCalibratedFacialRig(
   return true;
 }
 
-// Feature flag: keep Neural TTS code intact but muted/hidden until core polish is complete
-const VOICE_FEATURE_ENABLED = false;
+// Neural TTS enabled (Gemini Free Puck -> xAI Grok TTS failover + subtle clay lip-sync)
+const VOICE_FEATURE_ENABLED = true;
 
 const ANIM_LABELS: Array<{ id: LofiAnimationClip; label: string; keyHint: string }> = [
   { id: "idle", label: "IDLE", keyHint: "01" },
@@ -511,6 +512,7 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
       isThinking = false,
       walrusReady,
       suiReady,
+      walletAddress,
       language = DEFAULT_LANGUAGE,
       starterMenuOpen = false,
       onToggleStarterMenu,
@@ -577,6 +579,10 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
     const activeThemeRef = useRef<StageBackdropTheme>("glacier-night");
     const archetypeRef = useRef<StarterArchetypeId>(archetype);
     archetypeRef.current = archetype;
+    const walletAddressRef = useRef<string | undefined>(walletAddress);
+    walletAddressRef.current = walletAddress;
+    const languageRef = useRef<AppLanguage>(language);
+    languageRef.current = language;
     const burstEnergyRef = useRef(0);
     const previewCosmeticRef = useRef<CosmeticId>(previewCosmetic);
     previewCosmeticRef.current = previewCosmetic;
@@ -639,6 +645,9 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
         yetiVoice.speak({
           text: clean,
           archetype: archetypeRef.current,
+          walletAddress: walletAddressRef.current,
+          language: languageRef.current,
+          forcePlay: forceAudio === true,
           onAudioStart: (audioDur) => {
             speechStateRef.current.active = true;
             speechStateRef.current.audioDriven = true;
@@ -1137,11 +1146,11 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
           if (sp.active) {
             sp.elapsed += dt;
             if (sp.audioDriven && yetiVoice.isPlayingAudio()) {
-              // Real-time Neural Voice waveform lip-sync tuned for chunky relaxed Lofi Yeti jaw
+              // Option B: Subtle, clay-friendly waveform lip-sync matched to neural voice
               const amp = yetiVoice.getLiveMouthAmplitude();
-              targetOpen = Math.min(0.76, amp * 0.86);
-              targetPucker = Math.max(0, Math.sin(tNow * 6.5)) * amp * 0.22;
-              targetWidth = 0.72 + 0.24 * amp;
+              targetOpen = Math.min(0.42, amp * 0.52);
+              targetPucker = Math.max(0, Math.sin(tNow * 6.0)) * amp * 0.1;
+              targetWidth = 0.72 + 0.12 * amp;
             } else if (sp.elapsed >= sp.duration) {
               sp.active = false;
               sp.audioDriven = false;
@@ -1152,12 +1161,12 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
                 sp.syllables.length - 1,
                 Math.floor(progress * sp.syllables.length)
               );
-              const syl = sp.syllables[idx] || { open: 0.65, pucker: 0.2 };
+              const syl = sp.syllables[idx] || { open: 0.45, pucker: 0.12 };
               const subPhase = (progress * sp.syllables.length) % 1;
               const pulse = Math.sin(subPhase * Math.PI);
-              targetOpen = syl.open * pulse * 0.78;
-              targetPucker = syl.pucker * pulse * 0.55;
-              targetWidth = syl.pucker > 0.5 ? 0.58 : 0.92;
+              targetOpen = syl.open * pulse * 0.42;
+              targetPucker = syl.pucker * pulse * 0.18;
+              targetWidth = syl.pucker > 0.5 ? 0.66 : 0.8;
             }
           }
 
@@ -1510,6 +1519,29 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
             <span className="font-mono-tech text-[10px] whitespace-nowrap px-2 py-0.5 rounded bg-slate-950/80 border border-slate-700/80 text-orange-300">
               LV.{level} · {mood}
             </span>
+            {VOICE_FEATURE_ENABLED && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !voiceEnabled;
+                  setVoiceEnabled(next);
+                  yetiVoice.setEnabled(next);
+                }}
+                aria-label={voiceEnabled ? t.voiceOn : t.voiceOff}
+                title={voiceEnabled ? t.voiceOn : t.voiceOff}
+                className={`p-1 rounded border transition-colors ${
+                  voiceEnabled
+                    ? "bg-emerald-950/75 border-emerald-400/70 text-emerald-300 hover:border-emerald-300"
+                    : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {voiceEnabled ? (
+                  <Volume2 className="w-3.5 h-3.5" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => applyCameraPreset("hero-front")}
@@ -1677,31 +1709,6 @@ export const LofiStage3D = forwardRef<LofiStageHandle, LofiStage3DProps>(
             <span>HI</span>
           </button>
         </div>
-
-        {VOICE_FEATURE_ENABLED && (
-          <div className="flex justify-end shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !voiceEnabled;
-                setVoiceEnabled(next);
-                yetiVoice.setEnabled(next);
-              }}
-              className={`keycap-btn rounded-md px-2.5 py-1 font-mono-tech text-[10px] font-bold flex items-center gap-1.5 border ${
-                voiceEnabled
-                  ? "bg-emerald-950/70 border-emerald-400/70 text-emerald-300"
-                  : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {voiceEnabled ? (
-                <Volume2 className="w-3.5 h-3.5" />
-              ) : (
-                <VolumeX className="w-3.5 h-3.5" />
-              )}
-              {voiceEnabled ? t.voiceOn : t.voiceOff}
-            </button>
-          </div>
-        )}
 
         {/* Camera Angle & Lighting Controls */}
         <div className="console-well rounded-lg p-1.5 flex flex-col gap-1 shrink-0">

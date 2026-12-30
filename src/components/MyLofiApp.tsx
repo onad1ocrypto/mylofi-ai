@@ -1045,6 +1045,7 @@ export function MyLofiApp() {
               isThinking={sendingChat}
               walrusReady={Boolean(lastWalrus || companion.walrusMemoryBlobId)}
               suiReady={contractLive}
+              walletAddress={account?.address}
               language={language}
               starterMenuOpen={starterDrawerOpen}
               onToggleStarterMenu={() => setStarterDrawerOpen((v) => !v)}
@@ -1121,6 +1122,7 @@ export function MyLofiApp() {
                   ]);
                 }}
                 onSendMessage={handleSendMessage}
+                onReplayVoice={(txt) => stageRef.current?.speak(txt, true)}
                 onPinMemoryWalrus={handlePinMemoryWalrus}
                 onSyncMemoryOnChain={handleSyncMemoryOnChain}
               />

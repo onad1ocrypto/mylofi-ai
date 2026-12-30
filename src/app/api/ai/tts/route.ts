@@ -1,12 +1,37 @@
 import { NextResponse } from "next/server";
 import type { ByokOverrides, StarterArchetypeId } from "@/lib/types";
+import { UI_STRINGS, isValidLanguage, type AppLanguage } from "@/lib/i18n";
+import { isAdminWallet } from "@/lib/sui-config";
+import { isValidSuiAddress, verifyOwnedLofiNft } from "@/lib/sui-nft-verify";
 
 // Server-side LRU cache for repeated greetings/phrases so playback is instant & saves quota
 const ttsCache = new Map<
   string,
   { bytes: Uint8Array; contentType: string; provider: string; voice: string }
 >();
-const MAX_CACHE_ENTRIES = 48;
+const MAX_CACHE_ENTRIES = 64;
+
+// Lightweight per-wallet daily TTS limiter (30 custom voices/day for NFT holders; Owner unlimited)
+const DAILY_TTS_LIMIT = 30;
+const ttsDailyUsage = new Map<string, { day: string; count: number }>();
+
+function getUtcDayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function consumeDailyTtsQuota(walletKey: string): { allowed: boolean; remaining: number } {
+  const day = getUtcDayKey();
+  const prev = ttsDailyUsage.get(walletKey);
+  if (!prev || prev.day !== day) {
+    ttsDailyUsage.set(walletKey, { day, count: 1 });
+    return { allowed: true, remaining: DAILY_TTS_LIMIT - 1 };
+  }
+  if (prev.count >= DAILY_TTS_LIMIT) {
+    return { allowed: false, remaining: 0 };
+  }
+  prev.count += 1;
+  return { allowed: true, remaining: Math.max(0, DAILY_TTS_LIMIT - prev.count) };
+}
 
 function setCache(
   key: string,
@@ -66,41 +91,38 @@ function sanitizeSpeechText(raw: string): string {
     .replace(/https?:\/\/\S+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 320);
+    .slice(0, 300);
 }
 
-function pickVoices(archetype: StarterArchetypeId): {
-  geminiVoice: string;
-  groqVoice: string;
-  styleHint: string;
-} {
-  switch (archetype) {
-    case 1:
-      return {
-        geminiVoice: "Fenrir",
-        groqVoice: "daniel",
-        styleHint: "warm, upbeat, adventurous friendly companion",
-      };
-    case 2:
-      return {
-        geminiVoice: "Charon",
-        groqVoice: "daniel",
-        styleHint: "calm, warm, wise and gentle companion",
-      };
-    default:
-      return {
-        geminiVoice: "Puck",
-        groqVoice: "troy",
-        styleHint: "chill, warm, relaxed lo-fi buddy",
-      };
+// Built-in localized starter greetings (cached & safe for instant visitor/judge HI preview)
+const BUILTIN_GREETING_SET: Set<string> = (() => {
+  const s = new Set<string>();
+  for (const langStrings of Object.values(UI_STRINGS)) {
+    for (const line of Object.values(langStrings.starterGreetings)) {
+      s.add(sanitizeSpeechText(line).toLowerCase());
+    }
   }
+  return s;
+})();
+
+function pickVoices(_archetype: StarterArchetypeId): {
+  geminiVoice: string;
+  xaiVoice: string;
+  groqVoice: string;
+} {
+  // User-approved primary voice #1: Puck (chill, warm, natural across EN/ID/multilingual)
+  // xAI Grok TTS failover: leo (warm, relaxed male voice across 20+ languages)
+  return {
+    geminiVoice: process.env.GEMINI_TTS_VOICE?.trim() || "Puck",
+    xaiVoice: process.env.XAI_TTS_VOICE?.trim() || "leo",
+    groqVoice: "troy",
+  };
 }
 
 async function synthesizeWithGeminiTts(params: {
   apiKey: string;
   text: string;
   voiceName: string;
-  styleHint: string;
 }): Promise<{ bytes: Uint8Array; contentType: string; model: string }> {
   const candidateModels = [
     process.env.GEMINI_TTS_MODEL?.trim(),
@@ -186,7 +208,6 @@ async function synthesizeWithGeminiTts(params: {
         continue;
       }
 
-      // Convert raw PCM (audio/L16 or audio/pcm) to standard browser WAV
       const isPcm = /pcm|l16/i.test(mime) && !/wav/i.test(mime);
       if (isPcm) {
         const sr = parseSampleRateFromMime(mime);
@@ -201,6 +222,72 @@ async function synthesizeWithGeminiTts(params: {
         bytes: raw,
         contentType: mime.split(";")[0] || "audio/wav",
         model: modelId,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw new Error(lastErr);
+}
+
+/**
+ * xAI Grok TTS (/v1/tts) — $15 / 1M chars, 20+ languages (EN, ID, ZH, VI, TH, RU, ES).
+ * Used as automatic failover whenever Gemini Free TTS is rate-limited or unavailable.
+ */
+async function synthesizeWithXaiGrokTts(params: {
+  apiKey: string;
+  text: string;
+  voiceId: string;
+  language: AppLanguage;
+}): Promise<{ bytes: Uint8Array; contentType: string; model: string }> {
+  const configuredBase = (process.env.XAI_BASE_URL || "https://api.x.ai/v1").replace(
+    /\/+$/,
+    ""
+  );
+  const endpoints = Array.from(
+    new Set([`${configuredBase}/tts`, "https://api.x.ai/v1/tts"])
+  );
+
+  let lastErr = "xAI Grok TTS failed";
+  for (const url of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${params.apiKey}`,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          text: params.text,
+          voice_id: params.voiceId,
+          language: params.language,
+          output_format: {
+            codec: "mp3",
+            sample_rate: 24000,
+            bit_rate: 128000,
+          },
+        }),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        lastErr = `xAI TTS HTTP ${res.status}: ${errText.slice(0, 140)}`;
+        continue;
+      }
+
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.length < 100) {
+        lastErr = "Empty xAI Grok TTS audio buffer";
+        continue;
+      }
+      return {
+        bytes: buf,
+        contentType: res.headers.get("content-type") || "audio/mpeg",
+        model: "grok-tts",
       };
     } finally {
       clearTimeout(timer);
@@ -259,7 +346,7 @@ async function synthesizeWithElevenLabs(params: {
   apiKey: string;
   text: string;
 }): Promise<{ bytes: Uint8Array; contentType: string; model: string }> {
-  const voiceId = process.env.ELEVENLABS_VOICE_ID?.trim() || "TX3LPaxmHKxFdv7VOQHJ"; // Liam (warm friendly)
+  const voiceId = process.env.ELEVENLABS_VOICE_ID?.trim() || "TX3LPaxmHKxFdv7VOQHJ";
   const modelId = process.env.ELEVENLABS_MODEL?.trim() || "eleven_flash_v2_5";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
@@ -298,6 +385,8 @@ export async function POST(request: Request) {
     const body = (await request.json()) as {
       text?: string;
       archetype?: StarterArchetypeId;
+      walletAddress?: string;
+      language?: string;
       byok?: ByokOverrides;
     };
 
@@ -308,9 +397,34 @@ export async function POST(request: Request) {
 
     const archetype: StarterArchetypeId =
       body.archetype === 1 || body.archetype === 2 ? body.archetype : 0;
-    const { geminiVoice, groqVoice, styleHint } = pickVoices(archetype);
+    const language: AppLanguage = isValidLanguage(body.language)
+      ? body.language
+      : "en";
+    const { geminiVoice, xaiVoice, groqVoice } = pickVoices(archetype);
 
-    const cacheKey = `${archetype}:${text.toLowerCase()}`;
+    const isBuiltinGreeting = BUILTIN_GREETING_SET.has(text.toLowerCase());
+    const wallet = body.walletAddress?.trim() || "";
+    const isAdmin = isAdminWallet(wallet);
+
+    // Protect server TTS quota: built-in starter greetings are cached & open for instant HI preview,
+    // while arbitrary custom text requires an Owner wallet or verified Sui Yeti NFT holder (30/day).
+    if (!isBuiltinGreeting && !isAdmin) {
+      if (!isValidSuiAddress(wallet)) {
+        return NextResponse.json(
+          { error: "Connect your Sui Wallet and mint a Yeti NFT to use custom AI voice." },
+          { status: 403 }
+        );
+      }
+      const nftCheck = await verifyOwnedLofiNft(wallet);
+      if (!nftCheck.ok) {
+        return NextResponse.json(
+          { error: "Mint your Yeti NFT on Sui Testnet to unlock custom AI voice." },
+          { status: 403 }
+        );
+      }
+    }
+
+    const cacheKey = `${language}:${geminiVoice}:${text.toLowerCase()}`;
     const cached = ttsCache.get(cacheKey);
     if (cached) {
       return new NextResponse(Buffer.from(cached.bytes), {
@@ -325,9 +439,20 @@ export async function POST(request: Request) {
       });
     }
 
+    // Apply 30/day TTS budget only on cache misses for non-owner custom replies
+    if (!isBuiltinGreeting && !isAdmin) {
+      const q = consumeDailyTtsQuota(wallet.toLowerCase());
+      if (!q.allowed) {
+        return NextResponse.json(
+          { error: "Daily voice limit reached (30/day). Text chat remains available!" },
+          { status: 429 }
+        );
+      }
+    }
+
     const errors: string[] = [];
 
-    // 1. Optional ElevenLabs if user explicitly set ELEVENLABS_API_KEY
+    // 1. Optional ElevenLabs if explicitly configured
     const elevenKey = (process.env.ELEVENLABS_API_KEY || "").trim();
     if (elevenKey) {
       try {
@@ -351,7 +476,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // 2. Primary Free Neural Multilingual TTS (Indonesian + English): Google Gemini TTS
+    // 2. Primary FREE Neural Multilingual TTS ($0): Google Gemini TTS (Puck)
     const geminiKey = (
       body.byok?.geminiApiKey ||
       process.env.GEMINI_API_KEY ||
@@ -363,7 +488,6 @@ export async function POST(request: Request) {
           apiKey: geminiKey,
           text,
           voiceName: geminiVoice,
-          styleHint,
         });
         setCache(cacheKey, {
           bytes: out.bytes,
@@ -384,13 +508,46 @@ export async function POST(request: Request) {
       }
     }
 
-    // 3. Secondary Free Neural TTS Fallback: Groq Canopy Labs Orpheus
+    // 3. Low-Cost Multilingual Failover ($15 / 1M chars, 20+ languages): xAI Grok TTS (leo)
+    const xaiKey = (
+      body.byok?.xaiApiKey ||
+      process.env.XAI_API_KEY ||
+      ""
+    ).trim();
+    if (xaiKey) {
+      try {
+        const out = await synthesizeWithXaiGrokTts({
+          apiKey: xaiKey,
+          text,
+          voiceId: xaiVoice,
+          language,
+        });
+        setCache(cacheKey, {
+          bytes: out.bytes,
+          contentType: out.contentType,
+          provider: `xai:${out.model}`,
+          voice: xaiVoice,
+        });
+        return new NextResponse(Buffer.from(out.bytes), {
+          status: 200,
+          headers: {
+            "Content-Type": out.contentType,
+            "X-TTS-Provider": `xai:${out.model}`,
+            "X-TTS-Voice": xaiVoice,
+          },
+        });
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : "xAI Grok TTS failed");
+      }
+    }
+
+    // 4. Final Fallback (English): Groq Canopy Labs Orpheus
     const groqKey = (
       body.byok?.groqApiKey ||
       process.env.GROQ_API_KEY ||
       ""
     ).trim();
-    if (groqKey) {
+    if (groqKey && language === "en") {
       try {
         const out = await synthesizeWithGroqOrpheus({
           apiKey: groqKey,

@@ -12,6 +12,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Volume2,
 } from "lucide-react";
 import type {
   ChatMessage,
@@ -51,6 +52,7 @@ interface ChatCompanionPanelProps {
   onScrollToHub?: () => void;
   onClearChat?: () => void;
   onSendMessage: (text: string) => void;
+  onReplayVoice?: (text: string) => void;
   onPinMemoryWalrus: () => void;
   onSyncMemoryOnChain: () => void;
 }
@@ -79,6 +81,7 @@ export function ChatCompanionPanel({
   onScrollToHub,
   onClearChat,
   onSendMessage,
+  onReplayVoice,
   onPinMemoryWalrus,
   onSyncMemoryOnChain,
 }: ChatCompanionPanelProps) {
@@ -215,6 +218,17 @@ export function ChatCompanionPanel({
                 <span>{isUser ? "YOU" : companion.name.toUpperCase()}</span>
                 {!isUser && msg.mood && (
                   <span className="text-orange-300">· {msg.mood}</span>
+                )}
+                {!isUser && onReplayVoice && (
+                  <button
+                    type="button"
+                    onClick={() => onReplayVoice(msg.text)}
+                    title="Play voice"
+                    aria-label="Play voice"
+                    className="ml-0.5 text-sky-300/80 hover:text-sky-200 transition-colors"
+                  >
+                    <Volume2 className="w-3 h-3" />
+                  </button>
                 )}
               </div>
               <div
